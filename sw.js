@@ -1,7 +1,7 @@
 // ==================== SERVICE WORKER ====================
 // Bump this on every deploy — same-origin files are served cache-first, so a
 // stale version here means returning visitors keep the old CSS/JS.
-const CACHE_VERSION = 'quizzy-v54';
+const CACHE_VERSION = 'quizzy-v55';
 const APP_SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const CDN_CACHE = `${CACHE_VERSION}-cdn`;
 
@@ -122,10 +122,11 @@ self.addEventListener('install', (e) => {
     e.waitUntil(
         Promise.all([
             caches.open(APP_SHELL_CACHE).then(cache => {
-                return cache.addAll(APP_SHELL_FILES).catch(err => {
+                const reloadReqs = APP_SHELL_FILES.map(url => new Request(url, { cache: 'reload' }));
+                return cache.addAll(reloadReqs).catch(err => {
                     console.warn('Some shell files failed to cache:', err);
                     return Promise.allSettled(
-                        APP_SHELL_FILES.map(url => cache.add(url).catch(() => null))
+                        reloadReqs.map(req => cache.add(req).catch(() => null))
                     );
                 });
             }),
@@ -134,8 +135,22 @@ self.addEventListener('install', (e) => {
                     CDN_URLS.map(url => cdnCache.add(url).catch(() => null))
                 );
             })
-        ]).then(() => self.skipWaiting())
+        ]).then(() => {
+            // Skip waiting automatically only on initial install; updates wait for user confirmation
+            if (!self.registration || !self.registration.active) {
+                return self.skipWaiting();
+            }
+        })
     );
+});
+
+self.addEventListener('message', (e) => {
+    if (!e.data) return;
+    if (e.data.type === 'SKIP_WAITING') {
+        self.skipWaiting();
+    } else if (e.data.type === 'GET_VERSION' && e.ports && e.ports[0]) {
+        e.ports[0].postMessage({ version: CACHE_VERSION });
+    }
 });
 
 // Activate: clean old caches
@@ -152,7 +167,9 @@ self.addEventListener('activate', (e) => {
 
 // Fetch: strategy based on request type
 self.addEventListener('fetch', (e) => {
+    if (e.request.method !== 'GET') return;
     const url = new URL(e.request.url);
+    if (url.hostname.endsWith('.workers.dev')) return;
 
     // CDN resources: cache-first with network fallback
     if (url.hostname === 'cdn.jsdelivr.net') {

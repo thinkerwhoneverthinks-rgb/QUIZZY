@@ -7,6 +7,16 @@
 
 var QUIZZY_THEME_KEY = 'studycafe-theme';
 
+/* ---- 0. Keep root homepage URL clean (/ instead of /index.html) ---- */
+(function stripRootIndexHtml() {
+    try {
+        if (window.location && window.location.pathname === '/index.html') {
+            var cleanUrl = '/' + window.location.search + window.location.hash;
+            window.history.replaceState(window.history.state, '', cleanUrl);
+        }
+    } catch (e) { /* ignore */ }
+})();
+
 /* ---- 1. Apply saved theme immediately (runs during head parse) ---- */
 (function applySavedThemeNow() {
     var saved = null;
@@ -77,11 +87,18 @@ document.addEventListener('DOMContentLoaded', function () {
     syncNavHeight();
     updateToggleIcon(getTheme());
 
-    // Highlight the link for the page we are on.
-    var here = (location.pathname.split('/').pop() || 'index.html').toLowerCase();
+    // Highlight the link for the page we are on (handles both clean URLs and .html).
+    function normRoutePath(p) {
+        return (p || '/').replace(/\/index\.html$/i, '/').replace(/\.html$/i, '/').replace(/\/+$/, '') || '/';
+    }
+    var herePath = normRoutePath(location.pathname);
     document.querySelectorAll('.mobile-menu a[href]').forEach(function (a) {
-        var target = (a.getAttribute('href') || '').split('/').pop().split('#')[0].toLowerCase();
-        if (target && target === here) a.classList.add('current');
+        try {
+            var rawHref = a.getAttribute('href') || '';
+            if (!rawHref || rawHref.charAt(0) === '#' || rawHref.indexOf('javascript:') === 0) return;
+            var targetPath = normRoutePath(new URL(a.href, location.href).pathname);
+            if (targetPath === herePath) a.classList.add('current');
+        } catch (e) {}
     });
 
     // Admin-only links stay hidden until the manifest editor has been unlocked.
@@ -153,6 +170,10 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     initPersistentFullView();
+    runQuizzyDataMigrations();
+    initQuizzyServiceWorkerUpdates();
+    handleUrlImportOnLoad();
+    scheduleVaultBackgroundSync();
 });
 
 var _fvInFrame = (function () {
@@ -318,6 +339,9 @@ function hasOpenOverlay() {
     var dlPanel = document.getElementById('offlineDownloadsPanel');
     if (dlPanel && dlPanel.classList.contains('active')) return 'offlineDownloads';
 
+    var shareModal = document.getElementById('quizzyLinkModalOverlay');
+    if (shareModal && shareModal.classList.contains('active')) return 'quizzyLinkModal';
+
     var qSearch = document.getElementById('questionSearchModal');
     if (qSearch && qSearch.classList.contains('active')) return 'questionSearch';
 
@@ -362,6 +386,7 @@ function closeCurrentOverlay() {
     if (!overlay) return false;
     switch (overlay) {
         case 'offlineDownloads': closeOfflineDownloadsModal(); break;
+        case 'quizzyLinkModal': closeQuizzyLinkModal(); break;
         case 'questionSearch': closeQuestionSearch(); break;
         case 'videoModal': if (typeof closeVideoModal === 'function') closeVideoModal(); break;
         case 'menu': closeMenu(); break;
@@ -455,7 +480,9 @@ function buildBackup() {
         version: QUIZZY_BACKUP_VERSION,
         exportedAt: new Date().toISOString(),
         data: {
-            bookmarks: readJSON(QUIZZY_DATA_KEYS.bookmarks, {}),
+            bookmarks: (typeof window !== 'undefined' && window._quizzyVaultBookmarksCache)
+                ? window._quizzyVaultBookmarksCache
+                : readJSON(QUIZZY_DATA_KEYS.bookmarks, {}),
             testBookmarks: readJSON(QUIZZY_DATA_KEYS.testBookmarks, {}),
             ncertBookmarks: readJSON(QUIZZY_DATA_KEYS.ncertBookmarks, {}),
             ncertHighlights: readJSON(QUIZZY_DATA_KEYS.ncertHighlights, {}),
@@ -587,21 +614,29 @@ function countBackup(backup) {
 }
 
 function exportQuizzyData() {
-    var backup = buildBackup();
-    var blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-    var url = URL.createObjectURL(blob);
-    var stamp = new Date().toISOString().slice(0, 10);
-    var a = document.createElement('a');
-    a.href = url;
-    a.download = 'quizzy-backup-' + stamp + '.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    var finishExport = function (backup) {
+        var blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+        var url = URL.createObjectURL(blob);
+        var stamp = new Date().toISOString().slice(0, 10);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'quizzy-backup-' + stamp + '.json';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
 
-    var c = countBackup(backup);
-    setDataStatus('ok', 'Exported ' + c.bookmarks + ' bookmark(s), ' + c.attempts +
-        ' test attempt(s) and ' + c.history + ' session(s).');
+        var c = countBackup(backup);
+        setDataStatus('ok', 'Exported ' + c.bookmarks + ' bookmark(s), ' + c.attempts +
+            ' test attempt(s) and ' + c.history + ' session(s).');
+    };
+    if (typeof buildFullBackupAsync === 'function') {
+        buildFullBackupAsync().then(finishExport).catch(function () {
+            finishExport(buildBackup());
+        });
+    } else {
+        finishExport(buildBackup());
+    }
 }
 
 function mergeBookmarkTreeNodes(targetNode, incomingNode) {
@@ -797,21 +832,24 @@ function importQuizzyFile(file, mode) {
             var isTreeBm = backup.__tree__ === 1;
             var isTestBm = !isTreeBm && fileName.indexOf('test-bookmark') !== -1;
             var isQuestBm = isTreeBm || fileName.indexOf('bookmark') !== -1 || fileName.indexOf('studycafe') !== -1;
-            var bmKey = isTestBm ? QUIZZY_DATA_KEYS.testBookmarks : QUIZZY_DATA_KEYS.bookmarks;
             var normDirect = isTreeBm ? normalizeBookmarkTree(backup) : normalizeBookmarkStore(backup);
             var directSecs = isTreeBm ? Object.keys(normDirect.folders || {}) : Object.keys(normDirect);
             if (directSecs.length > 0 || isTestBm || isQuestBm) {
-                try {
-                    mergeBookmarkStore(bmKey, normDirect, mode);
+                var wrapped = {
+                    app: 'quizzy',
+                    type: QUIZZY_BACKUP_TYPE,
+                    version: QUIZZY_BACKUP_VERSION,
+                    data: isTestBm ? { testBookmarks: normDirect } : { bookmarks: normDirect }
+                };
+                mergeBackupIntoVaultAndStorage(wrapped, mode).then(function () {
                     var tCount = tallyBookmarkStore(normDirect, { marks: 0, folders: 0 });
                     setDataStatus('ok', (mode === 'replace' ? 'Restored ' : 'Merged in ') +
                         tCount.marks + ' bookmark(s) from ' + (file.name || 'file') + '. Reloading…');
                     setTimeout(function () { location.reload(); }, 1200);
-                    return;
-                } catch (bmErr) {
-                    setDataStatus('err', 'Could not import bookmarks: ' + bmErr.message);
-                    return;
-                }
+                }).catch(function (bmErr) {
+                    setDataStatus('err', 'Could not import bookmarks: ' + (bmErr && bmErr.message ? bmErr.message : 'Storage error'));
+                });
+                return;
             }
         }
 
@@ -823,17 +861,16 @@ function importQuizzyFile(file, mode) {
             !confirm('Replace all bookmarks and history on this device with the backup? This cannot be undone.')) {
             return;
         }
-        try {
-            applyBackup(backup, mode);
-        } catch (e) {
-            setDataStatus('err', 'Import failed: ' + e.message);
-            return;
-        }
-        var c = countBackup(backup);
-        setDataStatus('ok', (mode === 'replace' ? 'Restored ' : 'Merged in ') +
-            c.bookmarks + ' bookmark(s), ' + c.attempts + ' test attempt(s) and ' +
-            c.history + ' session(s). Reloading…');
-        setTimeout(function () { location.reload(); }, 1200);
+        mergeBackupIntoVaultAndStorage(backup, mode).then(function (res) {
+            var c = countBackup(backup);
+            var extra = (res && res.storageQuotaTrimmed) ? ' (Large backup kept safely in IndexedDB.)' : '';
+            setDataStatus('ok', (mode === 'replace' ? 'Restored ' : 'Merged in ') +
+                c.bookmarks + ' bookmark(s), ' + c.attempts + ' test attempt(s) and ' +
+                c.history + ' session(s).' + extra + ' Reloading…');
+            setTimeout(function () { location.reload(); }, 1200);
+        }).catch(function (e) {
+            setDataStatus('err', 'Import failed: ' + (e && e.message ? e.message : 'Error'));
+        });
     };
     reader.onerror = function () { setDataStatus('err', 'Could not read that file.'); };
     reader.readAsText(file);
@@ -897,17 +934,24 @@ function buildDataPanel() {
         '<div class="data-panel-body">' +
             '<div class="data-summary" id="dataSummary"></div>' +
             '<div class="data-block">' +
-                '<h4>⬆️ Export</h4>' +
-                '<p>Save your bookmarks, every test attempt with its analysis, any unfinished test, your study history and your theme to one JSON file. Downloaded question packs are not included — you can re-download those on the new device.</p>' +
-                '<button class="btn btn-primary" onclick="exportQuizzyData()">Download my data</button>' +
+                '<h4>⬆️ Export &amp; Share</h4>' +
+                '<p>Save your bookmarks, test attempts, study history and theme to one JSON file, or create a 1-hour share link to sync with another device.</p>' +
+                '<div class="data-btn-stack">' +
+                    '<button class="btn btn-primary" onclick="exportQuizzyData()">Download my data</button>' +
+                    '<button class="btn btn-ghost" onclick="shareQuizzyDataLink()">🔗 Share Backup Link (1 hr)</button>' +
+                '</div>' +
             '</div>' +
             '<div class="data-block">' +
                 '<h4>⬇️ Import</h4>' +
-                '<p>Restore from a Quizzy backup file. <strong>Merge</strong> keeps what is already here and adds anything new. <strong>Replace</strong> wipes this device first.</p>' +
+                '<p>Restore from a Quizzy backup file or paste a share link. <strong>Merge</strong> keeps what is already here and adds anything new. <strong>Replace</strong> wipes this device first.</p>' +
                 '<input type="file" id="dataImportInput" accept="application/json,.json" style="display:none">' +
                 '<div class="data-import-actions">' +
-                    '<button class="btn btn-primary" onclick="pickImport(\'merge\')">Merge</button>' +
+                    '<button class="btn btn-primary" onclick="pickImport(\'merge\')">Merge File</button>' +
                     '<button class="btn btn-ghost" onclick="pickImport(\'replace\')">Replace</button>' +
+                '</div>' +
+                '<div class="data-paste-row">' +
+                    '<input type="text" id="dataShareLinkInput" placeholder="Paste share link (?import=...) or code" onkeydown="if(event.key===\'Enter\') importQuizzyFromLinkInput()">' +
+                    '<button class="btn btn-primary" onclick="importQuizzyFromLinkInput()">Import Link</button>' +
                 '</div>' +
             '</div>' +
             '<div class="data-status" id="dataStatus"></div>' +
@@ -2064,5 +2108,1010 @@ if (!window._quizzyBreadcrumbWheelBound) {
             e.preventDefault();
         }
     }, { passive: false });
+}
+
+/* ==================== 7. SAFE UPDATE POP-UP & FORWARD SCHEMA MIGRATIONS ==================== */
+var QUIZZY_DATA_SCHEMA_VERSION = 2;
+var QUIZZY_SCHEMA_KEY = 'quizzy-data-schema-version';
+
+/**
+ * Forward-migrates localStorage data structures in place so UI/bug-fix updates
+ * never discard user bookmarks, notes, or history across older versions.
+ */
+function runQuizzyDataMigrations() {
+    try {
+        var ver = parseInt(localStorage.getItem(QUIZZY_SCHEMA_KEY) || '1', 10) || 1;
+        if (ver >= QUIZZY_DATA_SCHEMA_VERSION) return;
+
+        var rawBm = readJSON(QUIZZY_DATA_KEYS.bookmarks, null);
+        if (rawBm && typeof rawBm === 'object') {
+            var normTree = normalizeBookmarkTree(rawBm);
+            function ensureFields(node) {
+                if (Array.isArray(node.bookmarks)) {
+                    node.bookmarks = node.bookmarks.map(function (b) {
+                        if (!b || typeof b !== 'object') return b;
+                        if (typeof b.note !== 'string') b.note = b.note ? String(b.note) : '';
+                        if (typeof b.id === 'undefined') b.id = null;
+                        return b;
+                    });
+                }
+                Object.keys(node.folders || {}).forEach(function (k) {
+                    ensureFields(node.folders[k]);
+                });
+            }
+            ensureFields(normTree);
+            localStorage.setItem(QUIZZY_DATA_KEYS.bookmarks, JSON.stringify(normTree));
+        }
+
+        var cHist = readJSON(QUIZZY_DATA_KEYS.customHistory, null);
+        if (cHist !== null && !Array.isArray(cHist)) {
+            localStorage.setItem(QUIZZY_DATA_KEYS.customHistory, '[]');
+        }
+
+        localStorage.setItem(QUIZZY_SCHEMA_KEY, String(QUIZZY_DATA_SCHEMA_VERSION));
+    } catch (e) { /* keep existing data untouched on quota/private errors */ }
+}
+
+var _quizzyWaitingWorker = null;
+var _quizzySwUpdating = false;
+var _quizzyLastUpdateCheckAt = 0;
+
+function showQuizzyUpdateBanner(worker) {
+    if (!worker) return;
+    _quizzyWaitingWorker = worker;
+    if (window._quizzyUpdateDismissedForWorker === worker) return;
+
+    var banner = document.getElementById('quizzyUpdateBanner');
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'quizzyUpdateBanner';
+        banner.className = 'quizzy-update-banner';
+        banner.setAttribute('role', 'status');
+        banner.setAttribute('aria-live', 'polite');
+        banner.innerHTML =
+            '<div class="quizzy-update-icon">✨</div>' +
+            '<div class="quizzy-update-copy">' +
+                '<div class="quizzy-update-title">Quizzy Update Ready</div>' +
+                '<div class="quizzy-update-sub">New fixes &amp; layout updates downloaded. Bookmarks, notes &amp; history stay safe.</div>' +
+            '</div>' +
+            '<div class="quizzy-update-actions">' +
+                '<button type="button" class="quizzy-update-btn" id="quizzyUpdateNowBtn" onclick="triggerQuizzyAppUpdate()">Update Now</button>' +
+                '<button type="button" class="quizzy-update-close" onclick="dismissQuizzyUpdateBanner()" aria-label="Later" title="Later">✕</button>' +
+            '</div>';
+        document.body.appendChild(banner);
+    }
+    requestAnimationFrame(function () {
+        banner.classList.add('active');
+    });
+}
+
+function dismissQuizzyUpdateBanner() {
+    window._quizzyUpdateDismissedForWorker = _quizzyWaitingWorker;
+    var banner = document.getElementById('quizzyUpdateBanner');
+    if (banner) banner.classList.remove('active');
+}
+
+function triggerQuizzyAppUpdate() {
+    if (_quizzySwUpdating) return;
+    _quizzySwUpdating = true;
+    var btn = document.getElementById('quizzyUpdateNowBtn');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Updating…';
+    }
+
+    var doReload = function () {
+        if (window._quizzyReloadingForUpdate) return;
+        window._quizzyReloadingForUpdate = true;
+        try {
+            if (_fvInFrame && window.top) {
+                window.top.location.reload();
+                return;
+            }
+        } catch (e) {}
+        window.location.reload();
+    };
+
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
+    }
+
+    var activateWorker = function (worker) {
+        if (!worker) {
+            doReload();
+            return;
+        }
+        try {
+            worker.postMessage({ type: 'SKIP_WAITING' });
+        } catch (e) {
+            doReload();
+        }
+        setTimeout(doReload, 2200);
+    };
+
+    if (_quizzyWaitingWorker) {
+        activateWorker(_quizzyWaitingWorker);
+    } else if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistration().then(function (reg) {
+            activateWorker(reg && reg.waiting ? reg.waiting : null);
+        }).catch(doReload);
+    } else {
+        doReload();
+    }
+}
+window.triggerQuizzyAppUpdate = triggerQuizzyAppUpdate;
+window.dismissQuizzyUpdateBanner = dismissQuizzyUpdateBanner;
+
+/**
+ * Watches the Service Worker on every page and surfaces a non-destructive
+ * update banner whenever a new version finishes installing in the background.
+ */
+function initQuizzyServiceWorkerUpdates() {
+    if (!('serviceWorker' in navigator)) return;
+
+    function watchRegistration(reg) {
+        if (!reg) return;
+        if (reg.waiting && navigator.serviceWorker.controller) {
+            showQuizzyUpdateBanner(reg.waiting);
+        }
+        reg.addEventListener('updatefound', function () {
+            var newWorker = reg.installing;
+            if (!newWorker) return;
+            newWorker.addEventListener('statechange', function () {
+                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                    showQuizzyUpdateBanner(newWorker);
+                }
+            });
+        });
+    }
+
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
+        watchRegistration(reg);
+        function throttledCheck() {
+            var now = Date.now();
+            if (!navigator.onLine || now - _quizzyLastUpdateCheckAt < 60000) return;
+            _quizzyLastUpdateCheckAt = now;
+            try { reg.update(); } catch (e) {}
+        }
+        setTimeout(throttledCheck, 1500);
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible') throttledCheck();
+        });
+        window.addEventListener('online', throttledCheck);
+    }).catch(function () {});
+}
+
+/* ==================== 8. INDEXEDDB VAULT (>5 MB SAFE) & CLOUDFLARE SHARE LINKS ==================== */
+var QUIZZY_VAULT_DB = 'QuizzyUserVault';
+var QUIZZY_VAULT_VER = 1;
+var QUIZZY_SHARE_WORKER_URL = 'https://quizzy-share.baxoy85989.workers.dev';
+var QUIZZY_SHARE_PUBLIC_ORIGIN = 'https://quizzy.linkpc.net';
+
+function openQuizzyVault() {
+    return new Promise(function (resolve, reject) {
+        if (typeof indexedDB === 'undefined') {
+            reject(new Error('IndexedDB unavailable'));
+            return;
+        }
+        try {
+            var req = indexedDB.open(QUIZZY_VAULT_DB, QUIZZY_VAULT_VER);
+            req.onupgradeneeded = function (e) {
+                var db = e.target.result;
+                ['bookmarks', 'testBookmarks'].forEach(function (store) {
+                    if (!db.objectStoreNames.contains(store)) db.createObjectStore(store, { keyPath: 'uid' });
+                });
+                ['testAttempts', 'exerciseAttempts', 'history', 'customHistory'].forEach(function (store) {
+                    if (!db.objectStoreNames.contains(store)) db.createObjectStore(store, { keyPath: 'id' });
+                });
+                if (!db.objectStoreNames.contains('kv')) {
+                    db.createObjectStore('kv', { keyPath: 'key' });
+                }
+            };
+            req.onsuccess = function (e) { resolve(e.target.result); };
+            req.onerror = function (e) { reject(e.target.error || new Error('IndexedDB open error')); };
+        } catch (err) {
+            reject(err);
+        }
+    });
+}
+
+function vaultGetAll(db, storeName) {
+    return new Promise(function (resolve, reject) {
+        try {
+            var tx = db.transaction(storeName, 'readonly');
+            var req = tx.objectStore(storeName).getAll();
+            req.onsuccess = function () { resolve(Array.isArray(req.result) ? req.result : []); };
+            req.onerror = function (e) { reject(e.target.error); };
+        } catch (err) {
+            resolve([]);
+        }
+    });
+}
+
+function vaultGetKV(db, key) {
+    return new Promise(function (resolve) {
+        try {
+            var tx = db.transaction('kv', 'readonly');
+            var req = tx.objectStore('kv').get(key);
+            req.onsuccess = function () { resolve(req.result ? req.result.value : undefined); };
+            req.onerror = function () { resolve(undefined); };
+        } catch (err) {
+            resolve(undefined);
+        }
+    });
+}
+
+function bookmarkEntryStableId(entry, idx) {
+    if (typeof entry === 'string') return 'str:' + entry;
+    if (entry && typeof entry === 'object') {
+        if (entry.key) return 'k:' + entry.key;
+        if (entry.id !== undefined && entry.id !== null && entry.id !== '') return 'id:' + String(entry.id);
+        var qTxt = (entry.question || '').slice(0, 80);
+        return 'q:' + (entry.chapterId || '') + ':' + (entry.index || 0) + ':' + qTxt;
+    }
+    return 'idx:' + idx;
+}
+
+function flattenBookmarkTreeToRecords(tree) {
+    var norm = normalizeBookmarkTree(tree || {});
+    var records = [];
+    var folderPaths = [];
+    function walk(node, pathArr) {
+        if (pathArr.length > 0) folderPaths.push(pathArr.slice());
+        (node.bookmarks || []).forEach(function (entry, idx) {
+            var stable = bookmarkEntryStableId(entry, idx);
+            var uid = pathArr.join('\u001f') + '::' + stable;
+            records.push({ uid: uid, path: pathArr.slice(), stable: stable, entry: entry });
+        });
+        Object.keys(node.folders || {}).forEach(function (fname) {
+            walk(node.folders[fname], pathArr.concat(fname));
+        });
+    }
+    walk(norm, []);
+    return { records: records, folderPaths: folderPaths };
+}
+
+function mergeBookmarkEntryPreferRicher(existing, incoming) {
+    if (!existing || typeof existing === 'string') return incoming && typeof incoming === 'object' ? incoming : existing;
+    if (!incoming || typeof incoming === 'string') return existing;
+    var out = Object.assign({}, existing);
+    if (!out.id && incoming.id) out.id = incoming.id;
+    if ((!out.note || !String(out.note).trim()) && incoming.note && String(incoming.note).trim()) {
+        out.note = incoming.note;
+    }
+    return out;
+}
+
+function rebuildBookmarkTreeFromRecords(records, folderPaths) {
+    var root = { __tree__: 1, folders: {}, bookmarks: [] };
+    function ensurePath(pathArr) {
+        var cur = root;
+        for (var i = 0; i < pathArr.length; i++) {
+            var seg = pathArr[i];
+            if (!cur.folders[seg]) cur.folders[seg] = { folders: {}, bookmarks: [] };
+            cur = cur.folders[seg];
+        }
+        return cur;
+    }
+    (folderPaths || []).forEach(function (p) {
+        if (Array.isArray(p) && p.length > 0) ensurePath(p);
+    });
+    (records || []).forEach(function (rec) {
+        if (!rec || !rec.entry) return;
+        var node = ensurePath(Array.isArray(rec.path) ? rec.path : []);
+        node.bookmarks.push(rec.entry);
+    });
+    return root;
+}
+
+function flattenTestBookmarksToRecords(raw) {
+    var norm = normalizeBookmarkStore(raw || {});
+    var out = [];
+    Object.keys(norm).forEach(function (sec) {
+        Object.keys(norm[sec] || {}).forEach(function (sub) {
+            (norm[sec][sub] || []).forEach(function (entry, idx) {
+                var stable = bookmarkEntryStableId(entry, idx);
+                out.push({ uid: sec + '\u001f' + sub + '::' + stable, section: sec, sub: sub, entry: entry });
+            });
+        });
+    });
+    return out;
+}
+
+function rebuildTestBookmarksFromRecords(records) {
+    var out = {};
+    (records || []).forEach(function (r) {
+        if (!r || !r.entry) return;
+        if (!out[r.section]) out[r.section] = {};
+        if (!Array.isArray(out[r.section][r.sub])) out[r.section][r.sub] = [];
+        out[r.section][r.sub].push(r.entry);
+    });
+    return out;
+}
+
+function safeSetLocalStorageItem(key, jsonStr) {
+    try {
+        localStorage.setItem(key, jsonStr);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function syncBackupToLocalStorageSafe(backup) {
+    var d = (backup && backup.data) ? backup.data : {};
+    var trimmed = false;
+    var bookmarksOverflow = false;
+
+    if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.bookmarks, JSON.stringify(normalizeBookmarkTree(d.bookmarks || {})))) {
+        trimmed = true;
+        bookmarksOverflow = true;
+    }
+    if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.testBookmarks, JSON.stringify(d.testBookmarks || {}))) {
+        trimmed = true;
+    }
+    if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.ncertBookmarks, JSON.stringify(d.ncertBookmarks || {}))) trimmed = true;
+    if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.ncertHighlights, JSON.stringify(d.ncertHighlights || {}))) trimmed = true;
+    if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.exerciseSessions, JSON.stringify(d.exerciseSessions || {}))) trimmed = true;
+    if (d.testInProgress && !safeSetLocalStorageItem(QUIZZY_DATA_KEYS.testInProgress, JSON.stringify(d.testInProgress))) trimmed = true;
+
+    function saveTrimmedArray(storageKey, arr, cap) {
+        var list = Array.isArray(arr) ? arr.slice(0, cap) : [];
+        if (safeSetLocalStorageItem(storageKey, JSON.stringify(list))) return;
+        trimmed = true;
+        var sizes = [Math.min(list.length, 100), Math.min(list.length, 30), Math.min(list.length, 10), 0];
+        for (var i = 0; i < sizes.length; i++) {
+            if (safeSetLocalStorageItem(storageKey, JSON.stringify(list.slice(0, sizes[i])))) return;
+        }
+    }
+
+    saveTrimmedArray(QUIZZY_DATA_KEYS.testAttempts, d.testAttempts || [], 400);
+    saveTrimmedArray(QUIZZY_DATA_KEYS.exerciseAttempts, d.exerciseAttempts || [], 500);
+    saveTrimmedArray(QUIZZY_DATA_KEYS.history, d.history || [], 40);
+    saveTrimmedArray(QUIZZY_DATA_KEYS.customHistory, d.customHistory || [], 40);
+    if (d.theme === 'light' || d.theme === 'dark') applyTheme(d.theme);
+
+    return { trimmed: trimmed, bookmarksOverflow: bookmarksOverflow };
+}
+
+/**
+ * Normalizes any supported backup / folder share / bookmark JSON into standard backup shape.
+ */
+function normalizeIncomingBackupObject(rawObj) {
+    if (!rawObj || typeof rawObj !== 'object') throw new Error('Invalid JSON payload');
+    if (rawObj.type === QUIZZY_BACKUP_TYPE || rawObj.type === 'quizzy-folder-share') {
+        return {
+            app: 'quizzy',
+            type: QUIZZY_BACKUP_TYPE,
+            version: QUIZZY_BACKUP_VERSION,
+            meta: rawObj.meta || null,
+            data: rawObj.data || {}
+        };
+    }
+    if (rawObj.__tree__ === 1 || rawObj.folders || Array.isArray(rawObj.bookmarks)) {
+        return {
+            app: 'quizzy',
+            type: QUIZZY_BACKUP_TYPE,
+            version: QUIZZY_BACKUP_VERSION,
+            data: { bookmarks: normalizeBookmarkTree(rawObj) }
+        };
+    }
+    if (rawObj.data && typeof rawObj.data === 'object') {
+        return {
+            app: 'quizzy',
+            type: QUIZZY_BACKUP_TYPE,
+            version: QUIZZY_BACKUP_VERSION,
+            meta: rawObj.meta || null,
+            data: rawObj.data
+        };
+    }
+    throw new Error('Unrecognized Quizzy data format');
+}
+
+/**
+ * Deduplicates and merges incoming Quizzy data into IndexedDB (QuizzyUserVault)
+ * and mirrors to localStorage with quota protection for >5 MB datasets.
+ */
+async function mergeBackupIntoVaultAndStorage(incomingRaw, mode, opts) {
+    var options = opts || {};
+    var normalized = normalizeIncomingBackupObject(incomingRaw);
+    var inc = normalized.data || {};
+    var isReplace = mode === 'replace';
+    var localNow = isReplace ? null : buildBackup();
+
+    var db;
+    try {
+        db = await openQuizzyVault();
+    } catch (e) {
+        if (options.vaultOnly) return { storageQuotaTrimmed: false };
+        applyBackup(normalized, mode);
+        return { storageQuotaTrimmed: false, addedBookmarks: countBackup(normalized).questionBookmarks };
+    }
+
+    var curBm = isReplace ? [] : await vaultGetAll(db, 'bookmarks');
+    var curTb = isReplace ? [] : await vaultGetAll(db, 'testBookmarks');
+    var curTa = isReplace ? [] : await vaultGetAll(db, 'testAttempts');
+    var curEa = isReplace ? [] : await vaultGetAll(db, 'exerciseAttempts');
+    var curHist = isReplace ? [] : await vaultGetAll(db, 'history');
+    var curCHist = isReplace ? [] : await vaultGetAll(db, 'customHistory');
+    var curFolderPaths = isReplace ? [] : ((await vaultGetKV(db, 'folderPaths')) || []);
+    var curBmOverflow = isReplace ? false : Boolean(await vaultGetKV(db, 'bookmarksOverflow'));
+    var allowReplaceBm = Boolean(options.replaceBookmarksFromLocal && (!curBmOverflow || options.authoritativeBookmarkEdit));
+    var curNcertBm = isReplace ? {} : ((await vaultGetKV(db, 'ncertBookmarks')) || {});
+    var curNcertHl = isReplace ? {} : ((await vaultGetKV(db, 'ncertHighlights')) || {});
+    var curExSess = isReplace ? {} : ((await vaultGetKV(db, 'exerciseSessions')) || {});
+    var curTestProg = isReplace ? null : ((await vaultGetKV(db, 'testInProgress')) || null);
+
+    var bmMap = new Map();
+    if (!allowReplaceBm) {
+        curBm.forEach(function (r) { if (r && r.uid) bmMap.set(r.uid, r); });
+    }
+    var addedBookmarks = 0;
+    var folderPathSet = new Map();
+    if (!allowReplaceBm) {
+        curFolderPaths.forEach(function (p) { if (Array.isArray(p)) folderPathSet.set(p.join('\u001f'), p); });
+    }
+
+    function absorbBookmarkTree(tree, countNew) {
+        if (!tree || typeof tree !== 'object') return;
+        var flat = flattenBookmarkTreeToRecords(tree);
+        flat.folderPaths.forEach(function (p) { folderPathSet.set(p.join('\u001f'), p); });
+        flat.records.forEach(function (rec) {
+            if (!bmMap.has(rec.uid)) {
+                bmMap.set(rec.uid, rec);
+                if (countNew) addedBookmarks++;
+            } else {
+                var prev = bmMap.get(rec.uid);
+                bmMap.set(rec.uid, Object.assign({}, prev, {
+                    entry: mergeBookmarkEntryPreferRicher(prev.entry, rec.entry)
+                }));
+            }
+        });
+    }
+
+    if (localNow && localNow.data && localNow.data.bookmarks) absorbBookmarkTree(localNow.data.bookmarks, false);
+    if (inc.bookmarks) absorbBookmarkTree(inc.bookmarks, true);
+
+    var tbMap = new Map();
+    curTb.forEach(function (r) { if (r && r.uid) tbMap.set(r.uid, r); });
+    var addedTestBookmarks = 0;
+    if (localNow && localNow.data && localNow.data.testBookmarks) {
+        flattenTestBookmarksToRecords(localNow.data.testBookmarks).forEach(function (r) {
+            if (!tbMap.has(r.uid)) tbMap.set(r.uid, r);
+        });
+    }
+    if (inc.testBookmarks) {
+        flattenTestBookmarksToRecords(inc.testBookmarks).forEach(function (r) {
+            if (!tbMap.has(r.uid)) {
+                tbMap.set(r.uid, r);
+                addedTestBookmarks++;
+            }
+        });
+    }
+
+    function mergeByIdList(curArr, localArr, incArr, sortField) {
+        var byId = new Map();
+        var added = 0;
+        curArr.forEach(function (item) { if (item && item.id) byId.set(String(item.id), item); });
+        (Array.isArray(localArr) ? localArr : []).forEach(function (item) {
+            if (!item || !item.id) return;
+            var k = String(item.id);
+            var prev = byId.get(k);
+            if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) byId.set(k, item);
+        });
+        (Array.isArray(incArr) ? incArr : []).forEach(function (item) {
+            if (!item || !item.id) return;
+            var k = String(item.id);
+            var prev = byId.get(k);
+            if (!prev) {
+                byId.set(k, item);
+                added++;
+            } else if ((item.updatedAt || 0) > (prev.updatedAt || 0)) {
+                byId.set(k, item);
+            }
+        });
+        var merged = Array.from(byId.values());
+        merged.sort(function (a, b) { return (b[sortField] || 0) - (a[sortField] || 0); });
+        return { list: merged, added: added };
+    }
+
+    var ld = (localNow && localNow.data) ? localNow.data : {};
+    var taRes = mergeByIdList(curTa, ld.testAttempts, inc.testAttempts, 'endedAt');
+    var eaRes = mergeByIdList(curEa, ld.exerciseAttempts, inc.exerciseAttempts, 'endedAt');
+    var histRes = mergeByIdList(curHist, ld.history, inc.history, 'updatedAt');
+    var cHistRes = mergeByIdList(curCHist, ld.customHistory, inc.customHistory, 'updatedAt');
+
+    // Merge NCERT bookmarks / highlights / sessions
+    function mergeNcertBm(srcObj) {
+        Object.keys(srcObj || {}).forEach(function (cid) {
+            if (!Array.isArray(curNcertBm[cid])) curNcertBm[cid] = [];
+            var seen = {};
+            curNcertBm[cid].forEach(function (sid) { seen[sid] = true; });
+            (srcObj[cid] || []).forEach(function (sid) {
+                if (!seen[sid]) { curNcertBm[cid].push(sid); seen[sid] = true; }
+            });
+        });
+    }
+    mergeNcertBm(ld.ncertBookmarks);
+    mergeNcertBm(inc.ncertBookmarks);
+
+    function mergeNcertHl(srcObj) {
+        Object.keys(srcObj || {}).forEach(function (cid) {
+            if (!curNcertHl[cid] || typeof curNcertHl[cid] !== 'object') curNcertHl[cid] = {};
+            Object.assign(curNcertHl[cid], srcObj[cid]);
+        });
+    }
+    mergeNcertHl(ld.ncertHighlights);
+    mergeNcertHl(inc.ncertHighlights);
+
+    function mergeSessions(srcObj) {
+        Object.keys(srcObj || {}).forEach(function (k) {
+            if (!curExSess[k] || (srcObj[k].updatedAt || 0) > (curExSess[k].updatedAt || 0)) {
+                curExSess[k] = srcObj[k];
+            }
+        });
+    }
+    mergeSessions(ld.exerciseSessions);
+    mergeSessions(inc.exerciseSessions);
+
+    var mergedTestInProg = curTestProg || ld.testInProgress || null;
+    if (!mergedTestInProg && inc.testInProgress) mergedTestInProg = inc.testInProgress;
+
+    var allBookmarks = Array.from(bmMap.values());
+    var allFolderPaths = Array.from(folderPathSet.values());
+    var allTestBm = Array.from(tbMap.values());
+
+    await new Promise(function (resolve, reject) {
+        var tx = db.transaction(
+            ['bookmarks', 'testBookmarks', 'testAttempts', 'exerciseAttempts', 'history', 'customHistory', 'kv'],
+            'readwrite'
+        );
+        function rewriteStore(name, arr) {
+            var st = tx.objectStore(name);
+            st.clear();
+            arr.forEach(function (item) { st.put(item); });
+        }
+        rewriteStore('bookmarks', allBookmarks);
+        rewriteStore('testBookmarks', allTestBm);
+        rewriteStore('testAttempts', taRes.list);
+        rewriteStore('exerciseAttempts', eaRes.list);
+        rewriteStore('history', histRes.list);
+        rewriteStore('customHistory', cHistRes.list);
+        var kv = tx.objectStore('kv');
+        kv.put({ key: 'folderPaths', value: allFolderPaths });
+        kv.put({ key: 'ncertBookmarks', value: curNcertBm });
+        kv.put({ key: 'ncertHighlights', value: curNcertHl });
+        kv.put({ key: 'exerciseSessions', value: curExSess });
+        if (mergedTestInProg) kv.put({ key: 'testInProgress', value: mergedTestInProg });
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function (e) { reject(e.target.error); };
+    });
+
+    var rebuiltBackup = {
+        app: 'quizzy',
+        type: QUIZZY_BACKUP_TYPE,
+        version: QUIZZY_BACKUP_VERSION,
+        exportedAt: new Date().toISOString(),
+        data: {
+            bookmarks: rebuildBookmarkTreeFromRecords(allBookmarks, allFolderPaths),
+            testBookmarks: rebuildTestBookmarksFromRecords(allTestBm),
+            ncertBookmarks: curNcertBm,
+            ncertHighlights: curNcertHl,
+            testAttempts: taRes.list,
+            testInProgress: mergedTestInProg,
+            exerciseAttempts: eaRes.list,
+            exerciseSessions: curExSess,
+            history: histRes.list,
+            customHistory: cHistRes.list,
+            theme: inc.theme || (ld && ld.theme) || null
+        }
+    };
+
+    var storageQuotaTrimmed = false;
+    if (!options.vaultOnly) {
+        var syncRes = syncBackupToLocalStorageSafe(rebuiltBackup);
+        storageQuotaTrimmed = Boolean(syncRes && syncRes.trimmed);
+        if (syncRes && typeof syncRes.bookmarksOverflow === 'boolean') {
+            try {
+                await new Promise(function (resolve) {
+                    var txOv = db.transaction('kv', 'readwrite');
+                    txOv.objectStore('kv').put({ key: 'bookmarksOverflow', value: syncRes.bookmarksOverflow });
+                    txOv.oncomplete = function () { resolve(); };
+                    txOv.onerror = function () { resolve(); };
+                });
+            } catch (e) {}
+        }
+    }
+
+    return {
+        addedBookmarks: addedBookmarks,
+        addedTestBookmarks: addedTestBookmarks,
+        addedAttempts: taRes.added + eaRes.added,
+        addedHistory: histRes.added + cHistRes.added,
+        totalBookmarks: allBookmarks.length,
+        storageQuotaTrimmed: storageQuotaTrimmed,
+        rebuiltBookmarksTree: rebuiltBackup.data.bookmarks
+    };
+}
+
+async function buildFullBackupAsync() {
+    var local = buildBackup();
+    try {
+        var res = await mergeBackupIntoVaultAndStorage(local, 'merge', { vaultOnly: true });
+        var db = await openQuizzyVault();
+        var bmRecs = await vaultGetAll(db, 'bookmarks');
+        var folderPaths = (await vaultGetKV(db, 'folderPaths')) || [];
+        var tbRecs = await vaultGetAll(db, 'testBookmarks');
+        var ta = await vaultGetAll(db, 'testAttempts');
+        var ea = await vaultGetAll(db, 'exerciseAttempts');
+        var hist = await vaultGetAll(db, 'history');
+        var cHist = await vaultGetAll(db, 'customHistory');
+        ta.sort(function (a, b) { return (b.endedAt || 0) - (a.endedAt || 0); });
+        ea.sort(function (a, b) { return (b.endedAt || 0) - (a.endedAt || 0); });
+        hist.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+        cHist.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+        return {
+            app: 'quizzy',
+            type: QUIZZY_BACKUP_TYPE,
+            version: QUIZZY_BACKUP_VERSION,
+            exportedAt: new Date().toISOString(),
+            data: {
+                bookmarks: res && res.rebuiltBookmarksTree ? res.rebuiltBookmarksTree : rebuildBookmarkTreeFromRecords(bmRecs, folderPaths),
+                testBookmarks: rebuildTestBookmarksFromRecords(tbRecs),
+                ncertBookmarks: (await vaultGetKV(db, 'ncertBookmarks')) || local.data.ncertBookmarks,
+                ncertHighlights: (await vaultGetKV(db, 'ncertHighlights')) || local.data.ncertHighlights,
+                testAttempts: ta.length ? ta : local.data.testAttempts,
+                testInProgress: (await vaultGetKV(db, 'testInProgress')) || local.data.testInProgress,
+                exerciseAttempts: ea.length ? ea : local.data.exerciseAttempts,
+                exerciseSessions: (await vaultGetKV(db, 'exerciseSessions')) || local.data.exerciseSessions,
+                history: hist.length ? hist : local.data.history,
+                customHistory: cHist.length ? cHist : local.data.customHistory,
+                theme: local.data.theme
+            }
+        };
+    } catch (e) {
+        return local;
+    }
+}
+
+async function loadBookmarksTreeFromVault() {
+    try {
+        var db = await openQuizzyVault();
+        var bmRecs = await vaultGetAll(db, 'bookmarks');
+        var folderPaths = (await vaultGetKV(db, 'folderPaths')) || [];
+        if (bmRecs.length === 0 && folderPaths.length === 0) return null;
+        return rebuildBookmarkTreeFromRecords(bmRecs, folderPaths);
+    } catch (e) {
+        return null;
+    }
+}
+
+function syncLocalToVault(opts) {
+    try {
+        return mergeBackupIntoVaultAndStorage(buildBackup(), 'merge', Object.assign({ vaultOnly: true }, opts || {}));
+    } catch (e) {
+        return Promise.resolve(null);
+    }
+}
+
+function scheduleVaultBackgroundSync() {
+    if (typeof indexedDB === 'undefined') return;
+    setTimeout(function () { syncLocalToVault(); }, 900);
+    window.addEventListener('pagehide', function () { syncLocalToVault(); });
+}
+
+window.syncLocalToVault = syncLocalToVault;
+window.loadBookmarksTreeFromVault = loadBookmarksTreeFromVault;
+
+/* ---- Compression & Cloudflare Worker Share helpers ---- */
+function uint8ToBase64(u8) {
+    var chunks = [];
+    var chunkSize = 0x8000;
+    for (var i = 0; i < u8.length; i += chunkSize) {
+        chunks.push(String.fromCharCode.apply(null, u8.subarray(i, i + chunkSize)));
+    }
+    return btoa(chunks.join(''));
+}
+
+function base64ToUint8(b64) {
+    var bin = atob(b64);
+    var u8 = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return u8;
+}
+
+async function encodeShareEnvelope(payloadObj, meta) {
+    var jsonStr = JSON.stringify(payloadObj);
+    if (typeof CompressionStream === 'function' && jsonStr.length > 1024) {
+        try {
+            var stream = new Blob([jsonStr]).stream().pipeThrough(new CompressionStream('gzip'));
+            var buf = await new Response(stream).arrayBuffer();
+            var b64 = uint8ToBase64(new Uint8Array(buf));
+            if (b64.length < jsonStr.length) {
+                return {
+                    app: 'quizzy',
+                    type: 'quizzy-share-v1',
+                    encoding: 'gzip-base64',
+                    meta: meta || null,
+                    data: b64
+                };
+            }
+        } catch (e) { /* fall back cleanly to raw JSON */ }
+    }
+    return Object.assign({}, payloadObj, { app: 'quizzy', meta: meta || payloadObj.meta || null });
+}
+
+async function decodeShareEnvelope(envelope) {
+    if (!envelope || typeof envelope !== 'object') throw new Error('Invalid share data');
+    if (envelope.encoding === 'gzip-base64' && typeof envelope.data === 'string') {
+        if (typeof DecompressionStream !== 'function') {
+            throw new Error('This browser cannot decompress shared gzip links');
+        }
+        var u8 = base64ToUint8(envelope.data);
+        var stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'));
+        var txt = await new Response(stream).text();
+        var parsed = JSON.parse(txt);
+        if (envelope.meta && !parsed.meta) parsed.meta = envelope.meta;
+        return parsed;
+    }
+    return envelope;
+}
+
+function getSharePublicOrigin() {
+    var h = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : '';
+    if (h === 'localhost' || h === '127.0.0.1') return window.location.origin;
+    return QUIZZY_SHARE_PUBLIC_ORIGIN;
+}
+
+function extractShareCodeFromInput(val) {
+    var raw = (val || '').trim();
+    if (!raw) return '';
+    try {
+        if (raw.indexOf('http://') === 0 || raw.indexOf('https://') === 0 || raw.indexOf('?import=') !== -1) {
+            var u = new URL(raw, window.location.href);
+            var code = u.searchParams.get('import');
+            if (code) return code.trim();
+        }
+    } catch (e) {}
+    return raw.replace(/^.*import=/i, '').replace(/[&#].*$/, '').trim();
+}
+
+function ensureQuizzyLinkModal() {
+    var existing = document.getElementById('quizzyLinkModalOverlay');
+    if (existing) return existing;
+    var overlay = document.createElement('div');
+    overlay.id = 'quizzyLinkModalOverlay';
+    overlay.className = 'quizzy-link-modal-overlay';
+    overlay.onclick = function (ev) {
+        if (ev.target === overlay) closeQuizzyLinkModal();
+    };
+    overlay.innerHTML =
+        '<div class="quizzy-link-modal" role="dialog" aria-modal="true" aria-labelledby="quizzyLinkModalTitle">' +
+            '<div class="quizzy-link-modal-head">' +
+                '<h3 id="quizzyLinkModalTitle">🔗 Quizzy Share</h3>' +
+                '<button type="button" class="menu-close" onclick="closeQuizzyLinkModal()" aria-label="Close">✕</button>' +
+            '</div>' +
+            '<div class="quizzy-link-modal-body" id="quizzyLinkModalBody"></div>' +
+        '</div>';
+    document.body.appendChild(overlay);
+    return overlay;
+}
+
+function closeQuizzyLinkModal() {
+    var overlay = document.getElementById('quizzyLinkModalOverlay');
+    if (overlay) overlay.classList.remove('active');
+}
+window.closeQuizzyLinkModal = closeQuizzyLinkModal;
+
+function copyShareModalInput() {
+    var inp = document.getElementById('quizzyShareUrlInput');
+    var btn = document.getElementById('quizzyShareCopyBtn');
+    if (!inp) return;
+    inp.select();
+    inp.setSelectionRange(0, 99999);
+    var done = function () {
+        if (btn) {
+            var orig = btn.textContent;
+            btn.textContent = '✓ Copied!';
+            setTimeout(function () { btn.textContent = orig; }, 1800);
+        }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(inp.value).then(done).catch(function () {
+            try { document.execCommand('copy'); done(); } catch (e) {}
+        });
+    } else {
+        try { document.execCommand('copy'); done(); } catch (e) {}
+    }
+}
+window.copyShareModalInput = copyShareModalInput;
+
+function nativeShareQuizzyLink() {
+    var inp = document.getElementById('quizzyShareUrlInput');
+    if (!inp || !navigator.share) return;
+    navigator.share({
+        title: 'Quizzy Shared Data',
+        text: 'Open this Quizzy link to merge shared bookmarks & study data (valid for 1 hour):',
+        url: inp.value
+    }).catch(function () {});
+}
+window.nativeShareQuizzyLink = nativeShareQuizzyLink;
+
+async function shareQuizzyBackupPayload(backupObj, meta) {
+    var overlay = ensureQuizzyLinkModal();
+    var title = document.getElementById('quizzyLinkModalTitle');
+    var body = document.getElementById('quizzyLinkModalBody');
+    var label = (meta && meta.label) ? meta.label : 'Quizzy Backup';
+    if (title) title.textContent = '🔗 Share ' + label;
+    if (body) body.innerHTML = '<p>Uploading &amp; compressing your data cleanly…</p>';
+    overlay.classList.add('active');
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (body) {
+            body.innerHTML =
+                '<p style="color:var(--error);">Internet connection is needed to create a share link.</p>' +
+                '<div class="quizzy-link-modal-actions"><button type="button" class="btn btn-primary" onclick="closeQuizzyLinkModal()">Close</button></div>';
+        }
+        return;
+    }
+
+    try {
+        var envelope = await encodeShareEnvelope(backupObj, meta);
+        var wireText = JSON.stringify(envelope);
+        if (wireText.length > 5 * 1024 * 1024) {
+            throw new Error('Compressed backup exceeds the 5 MB link limit. Use Download my data (.json) instead.');
+        }
+
+        var resp = await fetch(QUIZZY_SHARE_WORKER_URL + '/share', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: wireText
+        });
+        var resJson = await resp.json().catch(function () { return {}; });
+        if (!resp.ok || !resJson.code) {
+            throw new Error(resJson.error || ('Share upload failed (' + resp.status + ')'));
+        }
+
+        var shareUrl = getSharePublicOrigin() + '/?import=' + encodeURIComponent(resJson.code);
+        var c = countBackup(backupObj);
+        var summaryTxt = meta && meta.folderName
+            ? ('Folder <strong>' + meta.folderName.replace(/</g, '&lt;') + '</strong> (' + c.questionBookmarks + ' bookmark' + (c.questionBookmarks === 1 ? '' : 's') + ')')
+            : (c.questionBookmarks + ' question bookmark(s), ' + c.testBookmarks + ' test bookmark(s), ' + c.attempts + ' attempt(s), ' + c.history + ' study session(s)');
+
+        if (body) {
+            var hasNativeShare = Boolean(navigator.share);
+            body.innerHTML =
+                '<p>' + summaryTxt + '</p>' +
+                '<div class="quizzy-share-url-row">' +
+                    '<input type="text" id="quizzyShareUrlInput" readonly value="' + shareUrl.replace(/"/g, '&quot;') + '" onclick="this.select()">' +
+                '</div>' +
+                '<div class="quizzy-share-meta">⏳ Link automatically expires in <strong>1 hour</strong>. Opening it merges cleanly without wiping existing bookmarks.</div>' +
+                '<div class="quizzy-link-modal-actions">' +
+                    '<button type="button" class="btn btn-primary" id="quizzyShareCopyBtn" onclick="copyShareModalInput()">📋 Copy Link</button>' +
+                    (hasNativeShare ? '<button type="button" class="btn btn-ghost" onclick="nativeShareQuizzyLink()">📤 Share</button>' : '') +
+                    '<button type="button" class="btn btn-ghost" onclick="closeQuizzyLinkModal()">Done</button>' +
+                '</div>';
+            copyShareModalInput();
+        }
+    } catch (err) {
+        if (body) {
+            var msg = (err && err.message) ? err.message : 'Could not create share link.';
+            body.innerHTML =
+                '<p style="color:var(--error);">' + msg.replace(/</g, '&lt;') + '</p>' +
+                '<div class="quizzy-link-modal-actions"><button type="button" class="btn btn-primary" onclick="closeQuizzyLinkModal()">Close</button></div>';
+        }
+    }
+}
+window.shareQuizzyBackupPayload = shareQuizzyBackupPayload;
+
+function shareQuizzyDataLink() {
+    closeDataPanel();
+    var launch = function (backup) {
+        shareQuizzyBackupPayload(backup, { scope: 'full', label: 'Full Backup' });
+    };
+    buildFullBackupAsync().then(launch).catch(function () {
+        launch(buildBackup());
+    });
+}
+window.shareQuizzyDataLink = shareQuizzyDataLink;
+
+async function importShareCode(rawCode, opts) {
+    var code = extractShareCodeFromInput(rawCode);
+    if (!/^[A-Za-z0-9_-]{8,32}$/.test(code)) {
+        if (opts && opts.fromDataPanel) setDataStatus('err', 'Please paste a valid Quizzy share link or code.');
+        return;
+    }
+
+    var overlay = ensureQuizzyLinkModal();
+    var title = document.getElementById('quizzyLinkModalTitle');
+    var body = document.getElementById('quizzyLinkModalBody');
+    if (title) title.textContent = '📥 Importing Shared Data';
+    if (body) body.innerHTML = '<p>Downloading shared data and merging into IndexedDB…</p>';
+    overlay.classList.add('active');
+
+    try {
+        var resp = await fetch(QUIZZY_SHARE_WORKER_URL + '/share?code=' + encodeURIComponent(code));
+        var envelope = await resp.json().catch(function () { return null; });
+        if (!resp.ok || !envelope) {
+            throw new Error((envelope && envelope.error) || 'Share link expired or not found (links last 1 hour).');
+        }
+
+        var decoded = await decodeShareEnvelope(envelope);
+        var stats = await mergeBackupIntoVaultAndStorage(decoded, 'merge');
+        var folderName = decoded && decoded.meta && decoded.meta.folderName ? decoded.meta.folderName : '';
+
+        if (typeof renderBookmarkManager === 'function') {
+            try { renderBookmarkManager(); } catch (e) {}
+        }
+
+        var parts = [];
+        if (stats.addedBookmarks > 0) parts.push('<strong>+' + stats.addedBookmarks + '</strong> new bookmark' + (stats.addedBookmarks === 1 ? '' : 's'));
+        if (stats.addedTestBookmarks > 0) parts.push('<strong>+' + stats.addedTestBookmarks + '</strong> test bookmark' + (stats.addedTestBookmarks === 1 ? '' : 's'));
+        if (stats.addedAttempts > 0) parts.push('<strong>+' + stats.addedAttempts + '</strong> attempt' + (stats.addedAttempts === 1 ? '' : 's'));
+        if (stats.addedHistory > 0) parts.push('<strong>+' + stats.addedHistory + '</strong> study session' + (stats.addedHistory === 1 ? '' : 's'));
+
+        var summaryLine = parts.length > 0
+            ? ('Added ' + parts.join(', ') + ' safely to IndexedDB &amp; local storage.')
+            : 'Everything in this link was already saved on this device (0 duplicates added).';
+        if (stats.storageQuotaTrimmed) {
+            summaryLine += '<br><span class="quizzy-share-meta">Full >5 MB dataset preserved in IndexedDB Vault.</span>';
+        }
+        var folderHeading = folderName
+            ? ('<p>Folder merged: <strong>' + folderName.replace(/</g, '&lt;') + '</strong></p>')
+            : '';
+
+        if (title) title.textContent = '✓ Shared Data Merged';
+        if (body) {
+            var isBookmarksPage = (window.location.pathname || '').toLowerCase().indexOf('bookmarks') !== -1;
+            body.innerHTML =
+                folderHeading +
+                '<p>' + summaryLine + '</p>' +
+                '<div class="quizzy-link-modal-actions">' +
+                    (!isBookmarksPage ? '<a href="bookmarks/" class="btn btn-primary" style="text-align:center;">🔖 Open Bookmarks</a>' : '') +
+                    '<button type="button" class="btn btn-ghost" onclick="closeQuizzyLinkModal()">Done</button>' +
+                '</div>';
+        }
+    } catch (err) {
+        if (title) title.textContent = '⚠️ Share Link Unavailable';
+        if (body) {
+            var msg = (err && err.message) ? err.message : 'Could not fetch shared data.';
+            body.innerHTML =
+                '<p style="color:var(--error);">' + msg.replace(/</g, '&lt;') + '</p>' +
+                '<div class="quizzy-link-modal-actions"><button type="button" class="btn btn-primary" onclick="closeQuizzyLinkModal()">Close</button></div>';
+        }
+    }
+}
+window.importShareCode = importShareCode;
+
+function importQuizzyFromLinkInput() {
+    var inp = document.getElementById('dataShareLinkInput');
+    var code = extractShareCodeFromInput(inp ? inp.value : '');
+    if (!code) {
+        setDataStatus('err', 'Paste a Quizzy share link or code first.');
+        return;
+    }
+    closeDataPanel();
+    importShareCode(code, { fromDataPanel: true });
+}
+window.importQuizzyFromLinkInput = importQuizzyFromLinkInput;
+
+/**
+ * Detects ?import=<code> on load, strips it cleanly from the URL bar with
+ * history.replaceState, fetches the shared payload, and deduplicates/merges it.
+ */
+function handleUrlImportOnLoad() {
+    try {
+        var params = new URLSearchParams(window.location.search || '');
+        var code = params.get('import');
+        if (!code) return;
+
+        params.delete('import');
+        var qs = params.toString();
+        var cleanPath = window.location.pathname === '/index.html' ? '/' : window.location.pathname;
+        var cleanUrl = cleanPath + (qs ? ('?' + qs) : '') + (window.location.hash || '');
+        try { window.history.replaceState(window.history.state, '', cleanUrl); } catch (e) {}
+
+        importShareCode(code, { autoOpen: true });
+    } catch (e) {}
 }
 

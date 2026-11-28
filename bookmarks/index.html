@@ -185,7 +185,7 @@
 </head>
 <body>
     <nav class="navbar">
-        <a href="index.html" class="logo">
+        <a href="./" class="logo">
             <img src="icons/quizzy-logo.svg" alt="" class="logo-img">
             Quizzy
         </a>
@@ -207,7 +207,7 @@
         </div>
 
         <div class="menu-section">Study</div>
-        <a href="index.html"><span class="mi-ico">🏠</span> Home</a>
+        <a href="./"><span class="mi-ico">🏠</span> Home</a>
         <a href="question-cafe/"><span class="mi-ico">☕</span> Question Cafe</a>
         <a href="test-cafe/"><span class="mi-ico">🧪</span> Test Cafe</a>
         <a href="notes-cafe/"><span class="mi-ico">📖</span> Notes Cafe</a>
@@ -249,6 +249,7 @@
             <section class="bookmark-manager">
                 <div class="manager-actions">
                     <button class="btn btn-primary" onclick="createFolderHere()">➕ New Folder</button>
+                    <button class="btn btn-ghost" id="btnShareCurrentFolder" style="display:none;" onclick="shareCurrentBookmarkFolder()">🔗 Share Folder</button>
                     <button class="btn btn-ghost" onclick="exportBookmarks()">📤 Export</button>
                     <button class="btn btn-ghost" onclick="importBookmarks()">📥 Import</button>
                     <button class="btn btn-ghost" onclick="clearAllBookmarks()" style="color:var(--error);">🗑️ Clear All</button>
@@ -448,6 +449,11 @@
                 currentNode = tree;
             }
 
+            const shareCurBtn = document.getElementById('btnShareCurrentFolder');
+            if (shareCurBtn) {
+                shareCurBtn.style.display = (currentBmPath.length > 0 && countNodeBookmarks(currentNode) > 0) ? '' : 'none';
+            }
+
             const folderNames = Object.keys(currentNode.folders || {});
             const directItems = Array.isArray(currentNode.bookmarks) ? currentNode.bookmarks : [];
             const totalInTree = countNodeBookmarks(tree);
@@ -545,6 +551,7 @@
                             <div class="bm-folder-actions" onclick="event.stopPropagation()">
                                 <button type="button" class="bm-more-btn" id="bmMoreBtn-${idx}" onclick="toggleBookmarkFolderMenu(event, ${idx})" aria-label="Folder options" title="Options">⋮</button>
                                 <div class="bm-popover-menu" id="bmMenu-${idx}">
+                                    <button type="button" class="bm-popover-item" onclick="closeBookmarkFolderMenus(); shareBookmarkFolderAtIndex(${idx})"><span>🔗</span><span>Share Link</span></button>
                                     <button type="button" class="bm-popover-item" onclick="closeBookmarkFolderMenus(); createSubfolderOnCard(${idx})"><span>📁+</span><span>Add Subfolder</span></button>
                                     <button type="button" class="bm-popover-item" onclick="closeBookmarkFolderMenus(); renameFolderAtIndex(${idx})"><span>✏️</span><span>Rename</span></button>
                                     <button type="button" class="bm-popover-item danger" onclick="closeBookmarkFolderMenus(); deleteFolderAtIndex(${idx})"><span>🗑️</span><span>Delete</span></button>
@@ -738,6 +745,57 @@
             renderBookmarkManager();
         }
 
+        function buildScopedBookmarkTreeAtPath(tree, pathArr) {
+            const targetNode = getBookmarkNodeAtPath(tree, pathArr);
+            if (!targetNode) return null;
+            let root = JSON.parse(JSON.stringify(targetNode));
+            for (let i = pathArr.length - 1; i >= 0; i--) {
+                root = { __tree__: 1, folders: { [pathArr[i]]: root }, bookmarks: [] };
+            }
+            return normalizeBookmarkStore(root);
+        }
+
+        function shareBookmarkPath(pathArr) {
+            if (!Array.isArray(pathArr) || pathArr.length === 0) return;
+            const tree = getBookmarks();
+            const targetNode = getBookmarkNodeAtPath(tree, pathArr);
+            if (!targetNode || countNodeBookmarks(targetNode) === 0) {
+                alert('This folder has no bookmarked questions to share yet.');
+                return;
+            }
+            const scopedTree = buildScopedBookmarkTreeAtPath(tree, pathArr);
+            const folderName = pathArr[pathArr.length - 1];
+            const payload = {
+                app: 'quizzy',
+                type: 'quizzy-folder-share',
+                version: 1,
+                exportedAt: new Date().toISOString(),
+                data: { bookmarks: scopedTree }
+            };
+            if (typeof window.shareQuizzyBackupPayload === 'function') {
+                window.shareQuizzyBackupPayload(payload, {
+                    scope: 'folder',
+                    folderName: folderName,
+                    folderPath: pathArr.slice(),
+                    label: '"' + folderName + '"'
+                });
+            }
+        }
+
+        function shareBookmarkFolderAtIndex(idx) {
+            const tree = getBookmarks();
+            const currentNode = getBookmarkNodeAtPath(tree, currentBmPath);
+            if (!currentNode || !currentNode.folders) return;
+            const name = Object.keys(currentNode.folders)[idx];
+            if (!name) return;
+            shareBookmarkPath([...currentBmPath, name]);
+        }
+
+        function shareCurrentBookmarkFolder() {
+            if (currentBmPath.length === 0) return;
+            shareBookmarkPath([...currentBmPath]);
+        }
+
         function formatFallbackSource(filePath) {
             if (!filePath) return '';
             return String(filePath)
@@ -925,9 +983,10 @@
         // ==================== INIT ====================
         try { history.replaceState({ bmPath: [] }, ''); } catch (e) {}
         renderBookmarkManager();
+        hydrateBookmarksFromVaultIfLarger(renderBookmarkManager);
         checkAndShowOfflineStatus();
         if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('sw.js').catch(() => {});
+            navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
         }
     </script>
 </body>

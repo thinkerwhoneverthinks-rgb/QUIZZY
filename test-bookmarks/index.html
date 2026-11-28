@@ -70,7 +70,7 @@
 </head>
 <body>
     <nav class="navbar">
-        <a href="index.html" class="logo">
+        <a href="./" class="logo">
             <img src="icons/quizzy-logo.svg" alt="" class="logo-img">
             Quizzy
         </a>
@@ -92,7 +92,7 @@
         </div>
 
         <div class="menu-section">Study</div>
-        <a href="index.html"><span class="mi-ico">🏠</span> Home</a>
+        <a href="./"><span class="mi-ico">🏠</span> Home</a>
         <a href="question-cafe/"><span class="mi-ico">☕</span> Question Cafe</a>
         <a href="test-cafe/"><span class="mi-ico">🧪</span> Test Cafe</a>
         <a href="question-cafe.html#history"><span class="mi-ico">🕐</span> Study History</a>
@@ -145,7 +145,7 @@
             renderTestBookmarkManager();
 
             if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.register('sw.js').catch(() => { /* ignore */ });
+                navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { /* ignore */ });
             }
         });
     </script>

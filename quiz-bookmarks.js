@@ -71,6 +71,9 @@ function normalizeBookmarkStore(raw) {
 }
 
 function getBookmarks() {
+    if (typeof window !== 'undefined' && window._quizzyVaultBookmarksCache) {
+        return normalizeBookmarkStore(window._quizzyVaultBookmarksCache);
+    }
     try {
         const parsed = JSON.parse(localStorage.getItem(BOOKMARK_STORAGE_KEY) || '{}');
         return normalizeBookmarkStore(parsed);
@@ -81,7 +84,43 @@ function getBookmarks() {
 
 function saveBookmarks(tree) {
     const norm = normalizeBookmarkStore(tree);
-    localStorage.setItem(BOOKMARK_STORAGE_KEY, JSON.stringify(norm));
+    let quotaHit = false;
+    try {
+        localStorage.setItem(BOOKMARK_STORAGE_KEY, JSON.stringify(norm));
+    } catch (e) {
+        quotaHit = true;
+    }
+    if (typeof window !== 'undefined') {
+        if (quotaHit || window._quizzyVaultBookmarksCache) {
+            window._quizzyVaultBookmarksCache = norm;
+        }
+        if (typeof window.syncLocalToVault === 'function') {
+            window.syncLocalToVault({
+                replaceBookmarksFromLocal: true,
+                authoritativeBookmarkEdit: Boolean(window._quizzyVaultBookmarksCache || window._quizzyBookmarksAuthoritative)
+            });
+        }
+    }
+}
+
+function hydrateBookmarksFromVaultIfLarger(onUpdated) {
+    if (typeof window === 'undefined' || typeof window.loadBookmarksTreeFromVault !== 'function') return;
+    window.loadBookmarksTreeFromVault().then(vaultTree => {
+        if (!vaultTree) {
+            window._quizzyBookmarksAuthoritative = true;
+            return;
+        }
+        const localCount = countNodeBookmarks(getBookmarks());
+        const vaultCount = countNodeBookmarks(vaultTree);
+        if (vaultCount > localCount) {
+            window._quizzyVaultBookmarksCache = vaultTree;
+            try { localStorage.setItem(BOOKMARK_STORAGE_KEY, JSON.stringify(vaultTree)); } catch (e) {}
+            if (typeof onUpdated === 'function') onUpdated();
+        }
+        window._quizzyBookmarksAuthoritative = true;
+    }).catch(() => {
+        window._quizzyBookmarksAuthoritative = true;
+    });
 }
 
 function getBookmarkNodeAtPath(tree, pathArr) {

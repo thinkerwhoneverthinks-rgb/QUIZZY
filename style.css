@@ -2419,3 +2419,200 @@ mjx-container[jax="CHTML"][display="true"]::-webkit-scrollbar {
 .q-explain-img {
     cursor: zoom-in;
 }
+
+/* ===== APP UPDATE POP-UP BANNER ===== */
+.quizzy-update-banner {
+    position: fixed;
+    left: 50%;
+    bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+    transform: translate(-50%, 16px);
+    width: min(460px, calc(100vw - 1.5rem));
+    background: var(--bg-elevated, var(--bg-card));
+    border: 1.5px solid var(--accent);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.42);
+    padding: 0.9rem 1rem;
+    z-index: 2200;
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.quizzy-update-banner.active {
+    opacity: 1;
+    transform: translate(-50%, 0);
+    pointer-events: auto;
+}
+.quizzy-update-icon {
+    font-size: 1.35rem;
+    line-height: 1;
+    flex-shrink: 0;
+}
+.quizzy-update-copy {
+    flex: 1;
+    min-width: 0;
+}
+.quizzy-update-title {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 0.12rem;
+}
+.quizzy-update-sub {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    line-height: 1.4;
+}
+.quizzy-update-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
+}
+.quizzy-update-btn {
+    padding: 0.48rem 0.85rem;
+    border-radius: var(--radius-sm);
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.quizzy-update-btn:disabled {
+    opacity: 0.65;
+    cursor: wait;
+}
+.quizzy-update-close {
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-primary);
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* ===== SHARE / LINK IMPORT MODAL & DATA PANEL EXTRAS ===== */
+.data-btn-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+}
+.data-paste-row {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.7rem;
+}
+.data-paste-row input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.55rem 0.7rem;
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 0.82rem;
+}
+.data-paste-row input:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+.data-paste-row .btn {
+    width: auto;
+    flex-shrink: 0;
+    padding: 0.55rem 0.9rem;
+}
+
+.quizzy-link-modal-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.58);
+    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(5px);
+    z-index: 2150;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+}
+.quizzy-link-modal-overlay.active {
+    display: flex;
+}
+.quizzy-link-modal {
+    width: min(440px, 100%);
+    background: var(--bg-primary);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+}
+.quizzy-link-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.95rem 1.15rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-secondary);
+}
+.quizzy-link-modal-head h3 {
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin: 0;
+}
+.quizzy-link-modal-body {
+    padding: 1.1rem 1.15rem;
+    font-size: 0.86rem;
+    color: var(--text-secondary);
+    line-height: 1.55;
+}
+.quizzy-share-url-row {
+    display: flex;
+    gap: 0.5rem;
+    margin: 0.75rem 0 0.6rem;
+}
+.quizzy-share-url-row input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.55rem 0.7rem;
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-family: monospace;
+    font-size: 0.78rem;
+}
+.quizzy-link-modal-actions {
+    display: flex;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+    margin-top: 0.9rem;
+}
+.quizzy-link-modal-actions .btn {
+    flex: 1;
+    min-width: 110px;
+}
+.quizzy-share-meta {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+@media (max-width: 480px) {
+    .quizzy-update-banner {
+        flex-wrap: wrap;
+        padding: 0.8rem 0.9rem;
+    }
+    .quizzy-update-actions {
+        width: 100%;
+        justify-content: flex-end;
+    }
+}
