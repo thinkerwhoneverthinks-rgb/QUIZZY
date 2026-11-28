@@ -532,6 +532,7 @@ function saveBookmark() {
     // Store a full snapshot of the question (not just its text) so a bookmark can be
     // re-rendered standalone, without depending on the source chapter being loaded.
     const bookmarkData = {
+        id: q.id || null,
         key: key,
         file: currentFileName || '',
         source: sourceLabel,

@@ -1,7 +1,7 @@
 // ==================== SERVICE WORKER ====================
 // Bump this on every deploy — same-origin files are served cache-first, so a
 // stale version here means returning visitors keep the old CSS/JS.
-const CACHE_VERSION = 'quizzy-v53';
+const CACHE_VERSION = 'quizzy-v54';
 const APP_SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const CDN_CACHE = `${CACHE_VERSION}-cdn`;
 
@@ -38,16 +38,34 @@ function getOfflineImageFromDB(url) {
 
 const APP_SHELL_FILES = [
     './',
-    './question-cafe.html',
-    './test-cafe.html',
-    './notes-cafe.html',
     './index.html',
+    './question-cafe.html',
+    './question-cafe/',
+    './question-cafe/index.html',
+    './test-cafe.html',
+    './test-cafe/',
+    './test-cafe/index.html',
+    './notes-cafe.html',
+    './notes-cafe/',
+    './notes-cafe/index.html',
     './about.html',
+    './about/',
+    './about/index.html',
     './contact.html',
+    './contact/',
+    './contact/index.html',
     './privacy.html',
+    './privacy/',
+    './privacy/index.html',
     './bookmarks.html',
+    './bookmarks/',
+    './bookmarks/index.html',
     './downloads.html',
+    './downloads/',
+    './downloads/index.html',
     './test-bookmarks.html',
+    './test-bookmarks/',
+    './test-bookmarks/index.html',
     './style.css',
     './quiz-core.css',
     './quiz-components.css',
@@ -186,7 +204,7 @@ self.addEventListener('fetch', (e) => {
                     if (cached && cached.type === 'opaque') {
                         try { cache.delete(e.request, { ignoreSearch: true }); } catch (err) {}
                     }
-                    return getOfflineImageFromDB(e.request.url).then(blob => {
+                    return getOfflineImageFromDB(e.request.url).then(async blob => {
                         if (blob) {
                             return new Response(blob, {
                                 status: 200,
@@ -196,6 +214,10 @@ self.addEventListener('fetch', (e) => {
                                 }
                             });
                         }
+                        if (url.origin === self.location.origin) {
+                            const shellImg = await caches.open(APP_SHELL_CACHE).then(sc => sc.match(e.request, { ignoreSearch: true }));
+                            if (shellImg) return shellImg;
+                        }
                         return fetch(e.request).then(resp => {
                             // Never store opaque (no-cors, status 0) responses in CacheStorage:
                             // Chrome pads each opaque entry by ~7-14 MB in quota estimates.
@@ -203,7 +225,11 @@ self.addEventListener('fetch', (e) => {
                                 try { cache.put(e.request, resp.clone()); } catch (err) {}
                             }
                             return resp;
-                        }).catch(() => {
+                        }).catch(async () => {
+                            if (url.origin === self.location.origin) {
+                                const shellImg = await caches.match(e.request, { ignoreSearch: true });
+                                if (shellImg) return shellImg;
+                            }
                             return new Response('', { status: 404, statusText: 'Offline' });
                         });
                     });
@@ -216,20 +242,21 @@ self.addEventListener('fetch', (e) => {
     // App shell files: cache-first with network fallback
     if (url.origin === self.location.origin) {
         e.respondWith(
-            caches.match(e.request).then(cached => {
+            caches.match(e.request, { ignoreSearch: true }).then(cached => {
                 if (cached) return cached;
                 return fetch(e.request).then(resp => {
-                    if (resp.ok) {
+                    if (resp && resp.ok && !resp.redirected) {
                         const clone = resp.clone();
                         caches.open(APP_SHELL_CACHE).then(cache => cache.put(e.request, clone));
                     }
                     return resp;
                 });
-            }).catch(() => {
-                // Offline fallback for navigation
+            }).catch(async () => {
+                // Route-aware offline fallback so clean directory URLs resolve to their own page
                 if (e.request.mode === 'navigate') {
-                    return caches.match('./question-cafe.html');
+                    return (await getOfflineNavigationResponse(url.pathname)) || Response.error();
                 }
+                return Response.error();
             })
         );
         return;
@@ -240,3 +267,38 @@ self.addEventListener('fetch', (e) => {
         fetch(e.request).catch(() => caches.match(e.request))
     );
 });
+
+const OFFLINE_ROUTE_FALLBACKS = [
+    ['question-cafe', ['./question-cafe/', './question-cafe/index.html', './question-cafe.html']],
+    ['test-bookmarks', ['./test-bookmarks/', './test-bookmarks/index.html', './test-bookmarks.html']],
+    ['bookmarks', ['./bookmarks/', './bookmarks/index.html', './bookmarks.html']],
+    ['test-cafe', ['./test-cafe/', './test-cafe/index.html', './test-cafe.html']],
+    ['notes-cafe', ['./notes-cafe/', './notes-cafe/index.html', './notes-cafe.html']],
+    ['downloads', ['./downloads/', './downloads/index.html', './downloads.html']],
+    ['about', ['./about/', './about/index.html', './about.html']],
+    ['contact', ['./contact/', './contact/index.html', './contact.html']],
+    ['privacy', ['./privacy/', './privacy/index.html', './privacy.html']]
+];
+
+async function matchFirstCached(candidates) {
+    for (const candidate of candidates) {
+        const match = await caches.match(candidate, { ignoreSearch: true });
+        if (match) return match;
+    }
+    return null;
+}
+
+async function getOfflineNavigationResponse(pathname) {
+    const cleanPath = (pathname || '').replace(/\/+$/, '').toLowerCase();
+    for (const [slug, candidates] of OFFLINE_ROUTE_FALLBACKS) {
+        if (
+            cleanPath.endsWith('/' + slug) ||
+            cleanPath.endsWith('/' + slug + '.html') ||
+            cleanPath.endsWith('/' + slug + '/index.html')
+        ) {
+            const matched = await matchFirstCached(candidates);
+            if (matched) return matched;
+        }
+    }
+    return await matchFirstCached(['./', './index.html', './question-cafe/', './question-cafe.html']);
+}
