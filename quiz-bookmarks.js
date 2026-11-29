@@ -28,8 +28,14 @@ function normalizeBookmarkStore(raw) {
     const root = { __tree__: 1, folders: {}, bookmarks: [] };
     if (!raw || typeof raw !== 'object') return root;
 
-    // Already v2 tree
-    if (raw.__tree__ === 1 && raw.folders && typeof raw.folders === 'object') {
+    // Already v2 tree (including partial trees missing `folders` or `__tree__`)
+    const keys = Object.keys(raw);
+    const hasTreeShape = raw.__tree__ === 1 || (
+        keys.length > 0 &&
+        ((raw.folders && typeof raw.folders === 'object' && !Array.isArray(raw.folders)) || Array.isArray(raw.bookmarks)) &&
+        keys.every(k => k === '__tree__' || k === 'folders' || k === 'bookmarks')
+    );
+    if (hasTreeShape) {
         const norm = normalizeBookmarkNode(raw);
         root.folders = norm.folders;
         root.bookmarks = norm.bookmarks;

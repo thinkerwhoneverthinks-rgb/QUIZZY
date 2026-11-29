@@ -502,10 +502,22 @@ function buildBackup() {
 /* Normalizes any bookmark store shape into section -> subsection -> [entries].
    Handles legacy flat arrays { "Section": [ ... ] }, single-object entries,
    and standard { "Section": { "Sub": [ ... ] } } or { "Section": { "__direct__": [ ... ] } }. */
-function normalizeBookmarkStore(raw) {
+function isBookmarkTreeShape(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    if (raw.__tree__ === 1) return true;
+    var keys = Object.keys(raw);
+    if (keys.length === 0) return false;
+    var hasTreeKeys = (raw.folders && typeof raw.folders === 'object' && !Array.isArray(raw.folders)) || Array.isArray(raw.bookmarks);
+    return Boolean(hasTreeKeys && keys.every(function (k) {
+        return k === '__tree__' || k === 'folders' || k === 'bookmarks';
+    }));
+}
+
+function normalizeLegacyBookmarkStore(raw) {
     var out = {};
-    if (!raw || typeof raw !== 'object') return out;
+    if (!raw || typeof raw !== 'object' || isBookmarkTreeShape(raw)) return out;
     Object.keys(raw).forEach(function (sec) {
+        if (sec === '__tree__') return;
         var val = raw[sec];
         if (!val) return;
         if (!out[sec]) out[sec] = {};
@@ -539,13 +551,13 @@ function normalizeBookmarkTree(raw) {
         }
         return out;
     }
-    if (raw.__tree__ === 1 && raw.folders && typeof raw.folders === 'object') {
+    if (isBookmarkTreeShape(raw)) {
         var norm = normNode(raw);
         root.folders = norm.folders;
         root.bookmarks = norm.bookmarks;
         return root;
     }
-    var legacy = normalizeBookmarkStore(raw);
+    var legacy = normalizeLegacyBookmarkStore(raw);
     Object.keys(legacy).forEach(function (sec) {
         var secNode = { folders: {}, bookmarks: [] };
         Object.keys(legacy[sec] || {}).forEach(function (sub) {
@@ -578,7 +590,7 @@ function tallyBookmarkStore(store, tally) {
     if (store && store.__tree__ === 1) {
         return tallyBookmarkTree(store, tally);
     }
-    var norm = normalizeBookmarkStore(store);
+    var norm = normalizeLegacyBookmarkStore(store);
     Object.keys(norm).forEach(function (section) {
         Object.keys(norm[section] || {}).forEach(function (sub) {
             tally.folders++;
@@ -673,8 +685,8 @@ function mergeBookmarkStore(storageKey, incoming, mode) {
         return targetTree;
     }
 
-    var target = mode === 'replace' ? {} : normalizeBookmarkStore(readJSON(storageKey, {}));
-    var normIncoming = normalizeBookmarkStore(incoming || {});
+    var target = mode === 'replace' ? {} : normalizeLegacyBookmarkStore(readJSON(storageKey, {}));
+    var normIncoming = normalizeLegacyBookmarkStore(incoming || {});
 
     Object.keys(normIncoming).forEach(function (section) {
         if (!target[section]) target[section] = {};
@@ -827,12 +839,14 @@ function importQuizzyFile(file, mode) {
         }
 
         // Support direct bookmark JSON files (exported from Bookmarks or Test Bookmarks)
-        if (backup && typeof backup === 'object' && backup.type !== QUIZZY_BACKUP_TYPE) {
+        var isStructuredBackup = backup && typeof backup === 'object' &&
+            (backup.type === QUIZZY_BACKUP_TYPE || backup.type === 'quizzy-folder-share');
+        if (backup && typeof backup === 'object' && !isStructuredBackup) {
             var fileName = (file && file.name) ? file.name.toLowerCase() : '';
-            var isTreeBm = backup.__tree__ === 1;
+            var isTreeBm = isBookmarkTreeShape(backup);
             var isTestBm = !isTreeBm && fileName.indexOf('test-bookmark') !== -1;
             var isQuestBm = isTreeBm || fileName.indexOf('bookmark') !== -1 || fileName.indexOf('studycafe') !== -1;
-            var normDirect = isTreeBm ? normalizeBookmarkTree(backup) : normalizeBookmarkStore(backup);
+            var normDirect = isTreeBm ? normalizeBookmarkTree(backup) : normalizeLegacyBookmarkStore(backup);
             var directSecs = isTreeBm ? Object.keys(normDirect.folders || {}) : Object.keys(normDirect);
             if (directSecs.length > 0 || isTestBm || isQuestBm) {
                 var wrapped = {
@@ -853,7 +867,7 @@ function importQuizzyFile(file, mode) {
             }
         }
 
-        if (!backup || backup.type !== QUIZZY_BACKUP_TYPE) {
+        if (!isStructuredBackup) {
             setDataStatus('err', 'That is not a Quizzy backup file.');
             return;
         }
@@ -2405,11 +2419,13 @@ function rebuildBookmarkTreeFromRecords(records, folderPaths) {
 }
 
 function flattenTestBookmarksToRecords(raw) {
-    var norm = normalizeBookmarkStore(raw || {});
+    var norm = normalizeLegacyBookmarkStore(raw || {});
     var out = [];
     Object.keys(norm).forEach(function (sec) {
         Object.keys(norm[sec] || {}).forEach(function (sub) {
-            (norm[sec][sub] || []).forEach(function (entry, idx) {
+            var arr = norm[sec][sub];
+            if (!Array.isArray(arr)) return;
+            arr.forEach(function (entry, idx) {
                 var stable = bookmarkEntryStableId(entry, idx);
                 out.push({ uid: sec + '\u001f' + sub + '::' + stable, section: sec, sub: sub, entry: entry });
             });
