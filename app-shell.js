@@ -174,6 +174,7 @@ document.addEventListener('DOMContentLoaded', function () {
     initQuizzyServiceWorkerUpdates();
     handleUrlImportOnLoad();
     scheduleVaultBackgroundSync();
+    scheduleQuizzyVisitPing();
 });
 
 var _fvInFrame = (function () {
@@ -3130,4 +3131,204 @@ function handleUrlImportOnLoad() {
         importShareCode(code, { autoOpen: true });
     } catch (e) {}
 }
+
+/* ==================== 9. ANONYMOUS BROWSER / DEVICE TELEMETRY ====================
+   Sends at most 1 lightweight ping per 24 hours per browser (throttled via
+   localStorage) to the existing Cloudflare Worker (/visit) so KV write limits
+   are protected while tracking unique browsers, phone models, OS, and browser. */
+var QUIZZY_VISIT_ID_KEY = 'quizzy-vid';
+var QUIZZY_VISIT_PING_KEY = 'quizzy-vping';
+var QUIZZY_VISIT_PING_TTL_MS = 24 * 60 * 60 * 1000;
+
+function getOrCreateQuizzyVisitorId() {
+    try {
+        var existing = localStorage.getItem(QUIZZY_VISIT_ID_KEY);
+        if (existing && /^[A-Za-z0-9_-]{6,64}$/.test(existing)) return existing;
+        var vid = '';
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+            vid = 'v_' + crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+        } else {
+            vid = 'v_' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+        }
+        localStorage.setItem(QUIZZY_VISIT_ID_KEY, vid);
+        return vid;
+    } catch (e) {
+        return 'v_' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+    }
+}
+
+function parseQuizzyUserAgentFallback() {
+    var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+    var maxTouch = (typeof navigator !== 'undefined' && navigator.maxTouchPoints) ? navigator.maxTouchPoints : 0;
+
+    var dt = 'Desktop';
+    if (/iPad|Tablet|PlayBook|Silk/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua)) || (/Macintosh/i.test(ua) && maxTouch > 1)) {
+        dt = 'Tablet';
+    } else if (/Mobi|iPhone|iPod|Android.*Mobile|Windows Phone/i.test(ua)) {
+        dt = 'Mobile';
+    }
+
+    var os = 'Unknown';
+    var mdl = '';
+    var m;
+    if (/iPhone/i.test(ua)) {
+        m = ua.match(/OS (\d+[_\d]*)/i);
+        os = 'iOS' + (m ? ' ' + m[1].replace(/_/g, '.') : '');
+        mdl = 'iPhone';
+    } else if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && maxTouch > 1)) {
+        m = ua.match(/OS (\d+[_\d]*)/i);
+        os = 'iPadOS' + (m ? ' ' + m[1].replace(/_/g, '.') : '');
+        mdl = 'iPad';
+    } else if ((m = ua.match(/Android\s*([0-9.]+)?/i))) {
+        os = 'Android' + (m[1] ? ' ' + m[1] : '');
+        var dm = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|\))/i);
+        if (dm && dm[1]) {
+            var cand = dm[1].trim();
+            if (cand && cand !== 'K' && !/^(Linux|U|wv)$/i.test(cand)) mdl = cand;
+        }
+    } else if (/Windows NT 10\.0/i.test(ua)) {
+        os = 'Windows 10/11';
+        mdl = 'Windows PC';
+    } else if (/Windows NT/i.test(ua)) {
+        os = 'Windows';
+        mdl = 'Windows PC';
+    } else if (/CrOS/i.test(ua)) {
+        os = 'ChromeOS';
+        mdl = 'Chromebook';
+    } else if (/Mac OS X/i.test(ua)) {
+        os = 'macOS';
+        mdl = 'Mac';
+    } else if (/Linux/i.test(ua)) {
+        os = 'Linux';
+        mdl = 'Linux PC';
+    }
+
+    var br = 'Browser';
+    if ((m = ua.match(/SamsungBrowser\/(\d+)/i))) br = 'Samsung Internet ' + m[1];
+    else if ((m = ua.match(/Edg(?:A|iOS)?\/(\d+)/i))) br = 'Edge ' + m[1];
+    else if ((m = ua.match(/OPR\/(\d+)/i))) br = 'Opera ' + m[1];
+    else if ((m = ua.match(/CriOS\/(\d+)/i))) br = 'Chrome iOS ' + m[1];
+    else if ((m = ua.match(/FxiOS\/(\d+)/i))) br = 'Firefox iOS ' + m[1];
+    else if ((m = ua.match(/Firefox\/(\d+)/i))) br = 'Firefox ' + m[1];
+    else if ((m = ua.match(/Chrome\/(\d+)/i))) {
+        var isBrave = (typeof navigator !== 'undefined' && navigator.brave && typeof navigator.brave.isBrave === 'function');
+        br = (isBrave ? 'Brave ' : 'Chrome ') + m[1];
+    } else if (/Safari/i.test(ua) && (m = ua.match(/Version\/(\d+)/i))) {
+        br = 'Safari ' + m[1];
+    }
+
+    return { dt: dt, os: os, mdl: mdl, br: br };
+}
+
+async function collectQuizzyDeviceMeta() {
+    var base = parseQuizzyUserAgentFallback();
+    try {
+        if (typeof navigator !== 'undefined' && navigator.userAgentData) {
+            if (navigator.userAgentData.mobile && base.dt === 'Desktop') base.dt = 'Mobile';
+            if (typeof navigator.userAgentData.getHighEntropyValues === 'function') {
+                var hev = await Promise.race([
+                    navigator.userAgentData.getHighEntropyValues(['model', 'platform', 'platformVersion']),
+                    new Promise(function (res) { setTimeout(function () { res(null); }, 450); })
+                ]);
+                if (hev) {
+                    if (hev.model && String(hev.model).trim()) {
+                        base.mdl = String(hev.model).trim();
+                    }
+                    if (hev.platform) {
+                        var pv = hev.platformVersion ? String(hev.platformVersion).split('.')[0] : '';
+                        if (hev.platform === 'Windows' && pv) {
+                            base.os = (parseInt(pv, 10) >= 13) ? 'Windows 11' : 'Windows 10';
+                        } else if (pv && pv !== '0') {
+                            base.os = hev.platform + ' ' + pv;
+                        } else {
+                            base.os = hev.platform;
+                        }
+                    }
+                }
+            }
+        }
+    } catch (e) {}
+
+    var scr = '';
+    try {
+        if (typeof screen !== 'undefined' && screen.width && screen.height) {
+            scr = screen.width + 'x' + screen.height;
+        }
+    } catch (e) {}
+
+    var pwa = 0;
+    try {
+        if ((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+            (typeof navigator !== 'undefined' && navigator.standalone === true)) {
+            pwa = 1;
+        }
+    } catch (e) {}
+
+    var tz = '';
+    try {
+        tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch (e) {}
+
+    return {
+        vid: getOrCreateQuizzyVisitorId(),
+        dt: base.dt,
+        mdl: base.mdl || base.dt,
+        os: base.os,
+        br: base.br,
+        scr: scr,
+        pwa: pwa,
+        tz: tz,
+        host: (typeof location !== 'undefined' && location.hostname) ? location.hostname : ''
+    };
+}
+
+async function reportQuizzyVisit(force) {
+    try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+        if (typeof location !== 'undefined') {
+            var proto = location.protocol || '';
+            var host = (location.hostname || '').toLowerCase();
+            if (!force && (proto === 'file:' || host === 'localhost' || host === '127.0.0.1' || host === '')) {
+                return false;
+            }
+        }
+
+        var meta = await collectQuizzyDeviceMeta();
+        if (!force) {
+            try {
+                var lastRaw = localStorage.getItem(QUIZZY_VISIT_PING_KEY);
+                if (lastRaw) {
+                    var last = JSON.parse(lastRaw);
+                    var fresh = last && typeof last.at === 'number' && (Date.now() - last.at) < QUIZZY_VISIT_PING_TTL_MS;
+                    var sameShape = last && last.pwa === meta.pwa && last.mdl === meta.mdl;
+                    if (fresh && sameShape) return false;
+                }
+            } catch (e) {}
+        }
+
+        var resp = await fetch(QUIZZY_SHARE_WORKER_URL + '/visit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(meta),
+            keepalive: true
+        });
+        if (resp && resp.ok) {
+            try {
+                localStorage.setItem(QUIZZY_VISIT_PING_KEY, JSON.stringify({
+                    at: Date.now(),
+                    pwa: meta.pwa,
+                    mdl: meta.mdl
+                }));
+            } catch (e) {}
+            return true;
+        }
+    } catch (e) {}
+    return false;
+}
+
+function scheduleQuizzyVisitPing() {
+    setTimeout(function () { reportQuizzyVisit(false); }, 1500);
+}
+window.reportQuizzyVisit = reportQuizzyVisit;
+
 

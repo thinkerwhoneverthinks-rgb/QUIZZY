@@ -344,6 +344,113 @@
         .json-code:focus {
             border-color: var(--accent);
         }
+
+        /* Visitor Stats View */
+        .stats-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            align-items: center;
+            justify-content: space-between;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            padding: 1rem 1.25rem;
+            margin-bottom: 1.25rem;
+        }
+        .stats-key-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            align-items: center;
+            flex: 1;
+        }
+        .stats-key-input {
+            flex: 1;
+            min-width: 210px;
+            max-width: 340px;
+            padding: 0.5rem 0.75rem;
+            border-radius: var(--radius-sm);
+            border: 1px solid var(--border);
+            background: var(--bg-secondary);
+            color: var(--text-primary);
+            font-size: 0.88rem;
+            outline: none;
+        }
+        .stats-key-input:focus { border-color: var(--accent); }
+        .stats-kpis {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 0.75rem;
+            margin-bottom: 1.25rem;
+        }
+        .stats-kpi {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            padding: 0.9rem 1rem;
+        }
+        .stats-kpi-val {
+            font-size: 1.55rem;
+            font-weight: 800;
+            color: var(--accent);
+            line-height: 1.15;
+        }
+        .stats-kpi-lbl {
+            font-size: 0.78rem;
+            color: var(--text-muted);
+            margin-top: 0.25rem;
+        }
+        .stats-breakdowns {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 1rem;
+            margin-bottom: 1.25rem;
+        }
+        .stats-chip-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.45rem;
+        }
+        .stats-chip {
+            font-size: 0.8rem;
+            padding: 0.3rem 0.65rem;
+            border-radius: 999px;
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            color: var(--text-secondary);
+        }
+        .stats-chip strong { color: var(--text-primary); }
+        .stats-table-wrap {
+            overflow-x: auto;
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+        }
+        .stats-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.84rem;
+            text-align: left;
+        }
+        .stats-table th, .stats-table td {
+            padding: 0.65rem 0.75rem;
+            border-bottom: 1px solid var(--border);
+            white-space: nowrap;
+        }
+        .stats-table th {
+            background: var(--bg-secondary);
+            color: var(--text-muted);
+            font-weight: 600;
+            font-size: 0.76rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+        .stats-table tr:hover td { background: var(--bg-hover); }
+        .stats-status {
+            font-size: 0.85rem;
+            color: var(--text-muted);
+            margin-bottom: 0.75rem;
+        }
     </style>
 </head>
 <body>
@@ -383,7 +490,7 @@
                     Visually manage subjects, subfolders, and JSON question files without editing code.
                 </p>
             </div>
-            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;" id="manifestToolbarActions">
                 <button class="btn btn-ghost btn-sm" onclick="loadLiveManifest()">🔄 Load Active</button>
                 <button class="btn btn-ghost btn-sm" onclick="document.getElementById('fileUploadInput').click()">📥 Upload</button>
                 <input type="file" id="fileUploadInput" accept=".json" style="display:none;" onchange="handleFileUpload(event)">
@@ -394,10 +501,11 @@
         <div class="editor-tabs">
             <button class="editor-tab active" id="tab-questions" onclick="switchEditor('questions')">📚 Questions Editor</button>
             <button class="editor-tab" id="tab-tests" onclick="switchEditor('tests')">🧪 Test Cafe Editor</button>
+            <button class="editor-tab" id="tab-stats" onclick="switchEditor('stats')">📊 Visitor Stats</button>
         </div>
         <div class="editor-scope-note" id="editorScopeNote"></div>
 
-        <div class="editor-grid">
+        <div class="editor-grid" id="manifestEditorGrid">
             <!-- LEFT PANEL: Visual Tree Builder -->
             <div class="panel">
                 <div class="panel-title">
@@ -423,6 +531,50 @@
                     </div>
                 </div>
                 <textarea class="json-code" id="jsonTextarea" oninput="handleCodeInput()"></textarea>
+            </div>
+        </div>
+
+        <div id="statsView" style="display:none;">
+            <div class="stats-bar">
+                <div class="stats-key-group">
+                    <input type="password" class="stats-key-input" id="statsKeyInput" placeholder="Worker STATS_KEY secret" autocomplete="off" onkeydown="if(event.key==='Enter') loadVisitorStats()">
+                    <button class="btn btn-primary btn-sm" onclick="loadVisitorStats()">🔄 Load Stats</button>
+                    <button class="btn btn-ghost btn-sm" onclick="clearSavedStatsKey()">Clear Key</button>
+                </div>
+                <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
+                    <input type="text" class="stats-key-input" id="statsSearchInput" placeholder="Filter by model, OS, city…" style="max-width:220px;" oninput="renderVisitorStats()">
+                    <button class="btn btn-ghost btn-sm" onclick="exportVisitorStatsCsv()">⬇ Export CSV</button>
+                </div>
+            </div>
+            <div class="stats-status" id="statsStatus">Enter your Cloudflare Worker <code>STATS_KEY</code> and click <strong>Load Stats</strong>.</div>
+            <div class="stats-kpis" id="statsKpis"></div>
+            <div class="stats-breakdowns" id="statsBreakdowns"></div>
+            <div class="panel">
+                <div class="panel-title">
+                    <span>📱 Unique Browsers &amp; Devices</span>
+                    <span id="statsTableCount" style="font-size:0.8rem;color:var(--text-muted);font-weight:500;"></span>
+                </div>
+                <div class="stats-table-wrap">
+                    <table class="stats-table">
+                        <thead>
+                            <tr>
+                                <th>Device / Model</th>
+                                <th>Type</th>
+                                <th>OS</th>
+                                <th>Browser</th>
+                                <th>Screen</th>
+                                <th>Mode</th>
+                                <th>Location</th>
+                                <th>Visits</th>
+                                <th>First Opened</th>
+                                <th>Last Active</th>
+                            </tr>
+                        </thead>
+                        <tbody id="statsTableBody">
+                            <tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:1.5rem;">No stats loaded yet.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
     </div>
@@ -486,18 +638,43 @@
         });
 
         function updateEditorChrome() {
+            const isStats = activeEditor === 'stats';
+            document.getElementById('tab-questions').classList.toggle('active', activeEditor === 'questions');
+            document.getElementById('tab-tests').classList.toggle('active', activeEditor === 'tests');
+            document.getElementById('tab-stats').classList.toggle('active', isStats);
+            document.getElementById('manifestToolbarActions').style.display = isStats ? 'none' : 'flex';
+            document.getElementById('editorScopeNote').style.display = isStats ? 'none' : '';
+            document.getElementById('manifestEditorGrid').style.display = isStats ? 'none' : '';
+            document.getElementById('statsView').style.display = isStats ? 'block' : 'none';
+
+            if (isStats) {
+                document.getElementById('editorTitle').textContent = '📊 Visitor & Device Stats';
+                document.getElementById('editorSubtitle').textContent = 'Unique browsers, phone models, OS, locations, and PWA usage from your Cloudflare Worker.';
+                const savedKey = getSavedStatsKey();
+                if (savedKey) {
+                    document.getElementById('statsKeyInput').value = savedKey;
+                    if (!visitorStatsLoaded) loadVisitorStats();
+                }
+                return;
+            }
             const cfg = EDITORS[activeEditor];
             document.getElementById('editorTitle').textContent = cfg.title;
             document.getElementById('editorSubtitle').textContent = cfg.subtitle;
             document.getElementById('editorScopeNote').innerHTML = cfg.note;
             document.getElementById('downloadBtn').textContent = `💾 Download ${cfg.download}`;
-            document.getElementById('tab-questions').classList.toggle('active', activeEditor === 'questions');
-            document.getElementById('tab-tests').classList.toggle('active', activeEditor === 'tests');
         }
 
         function switchEditor(which) {
-            if (!EDITORS[which] || which === activeEditor) return;
-            EDITORS[activeEditor].data = manifestData;   // keep any direct-JSON edits
+            if (which === activeEditor) return;
+            if (activeEditor !== 'stats' && EDITORS[activeEditor]) {
+                EDITORS[activeEditor].data = manifestData;   // keep any direct-JSON edits
+            }
+            if (which === 'stats') {
+                activeEditor = 'stats';
+                updateEditorChrome();
+                return Promise.resolve();
+            }
+            if (!EDITORS[which]) return;
             activeEditor = which;
             manifestData = EDITORS[which].data;
             updateEditorChrome();
@@ -932,6 +1109,168 @@
 
         function escapeHtmlAttr(str) {
             return String(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        // ===== Visitor Stats (from Cloudflare Worker /stats) =====
+        const STATS_KEY_STORAGE = 'quizzy-stats-key';
+        let visitorStatsRows = [];
+        let visitorStatsLoaded = false;
+
+        function getSavedStatsKey() {
+            try { return localStorage.getItem(STATS_KEY_STORAGE) || ''; } catch (e) { return ''; }
+        }
+
+        function clearSavedStatsKey() {
+            try { localStorage.removeItem(STATS_KEY_STORAGE); } catch (e) {}
+            document.getElementById('statsKeyInput').value = '';
+            visitorStatsRows = [];
+            visitorStatsLoaded = false;
+            document.getElementById('statsKpis').innerHTML = '';
+            document.getElementById('statsBreakdowns').innerHTML = '';
+            document.getElementById('statsTableCount').textContent = '';
+            document.getElementById('statsTableBody').innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:1.5rem;">Key cleared.</td></tr>';
+            document.getElementById('statsStatus').textContent = 'Enter your Cloudflare Worker STATS_KEY and click Load Stats.';
+        }
+
+        async function loadVisitorStats() {
+            const keyInput = document.getElementById('statsKeyInput');
+            const statusEl = document.getElementById('statsStatus');
+            const key = (keyInput.value || getSavedStatsKey()).trim();
+            if (!key) {
+                statusEl.innerHTML = '<span style="color:var(--error);">Please enter your Worker STATS_KEY first.</span>';
+                keyInput.focus();
+                return;
+            }
+            if (typeof QUIZZY_SHARE_WORKER_URL === 'undefined' || !QUIZZY_SHARE_WORKER_URL) {
+                statusEl.innerHTML = '<span style="color:var(--error);">QUIZZY_SHARE_WORKER_URL is not configured.</span>';
+                return;
+            }
+
+            statusEl.textContent = 'Fetching visitor records from Cloudflare Worker…';
+            try {
+                let all = [];
+                let cursor = '';
+                let guard = 0;
+                while (guard < 25) {
+                    guard++;
+                    const url = QUIZZY_SHARE_WORKER_URL + '/stats' + (cursor ? ('?cursor=' + encodeURIComponent(cursor)) : '');
+                    const resp = await fetch(url, { headers: { 'X-Stats-Key': key } });
+                    const data = await resp.json().catch(() => ({}));
+                    if (!resp.ok) {
+                        throw new Error(data.error || ('HTTP ' + resp.status));
+                    }
+                    if (Array.isArray(data.visitors)) all = all.concat(data.visitors);
+                    if (data.complete || !data.nextCursor) break;
+                    cursor = data.nextCursor;
+                }
+                try { localStorage.setItem(STATS_KEY_STORAGE, key); } catch (e) {}
+                all.sort((a, b) => (b.ls || 0) - (a.ls || 0));
+                visitorStatsRows = all;
+                visitorStatsLoaded = true;
+                statusEl.textContent = `Loaded ${all.length} unique browser(s) at ${new Date().toLocaleString()}.`;
+                renderVisitorStats();
+            } catch (err) {
+                statusEl.innerHTML = `<span style="color:var(--error);">Failed to load stats: ${escapeHtmlAttr(err.message || 'Unknown error')}</span>`;
+            }
+        }
+
+        function fmtVisitorTime(ms) {
+            if (!ms) return '—';
+            try { return new Date(ms).toLocaleString(); } catch (e) { return String(ms); }
+        }
+
+        function escHtml(str) {
+            return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function renderVisitorStats() {
+            const q = (document.getElementById('statsSearchInput').value || '').trim().toLowerCase();
+            const now = Date.now();
+            const rows = visitorStatsRows;
+            const d1 = rows.filter(r => r.ls && (now - r.ls) <= 86400000).length;
+            const d15 = rows.filter(r => r.ls && (now - r.ls) <= 15 * 86400000).length;
+            const mobiles = rows.filter(r => r.dt === 'Mobile').length;
+            const tablets = rows.filter(r => r.dt === 'Tablet').length;
+            const desktops = rows.filter(r => r.dt === 'Desktop').length;
+            const pwas = rows.filter(r => Number(r.pwa) === 1).length;
+
+            document.getElementById('statsKpis').innerHTML = [
+                ['Total Unique Browsers', rows.length],
+                ['Active Last 24h', d1],
+                ['Active Last 15d', d15],
+                ['Mobile / Tablet / PC', `${mobiles} / ${tablets} / ${desktops}`],
+                ['Installed PWA', pwas]
+            ].map(([lbl, val]) => `
+                <div class="stats-kpi">
+                    <div class="stats-kpi-val">${escHtml(val)}</div>
+                    <div class="stats-kpi-lbl">${escHtml(lbl)}</div>
+                </div>
+            `).join('');
+
+            const topCounts = (getter, limit = 10) => {
+                const map = new Map();
+                rows.forEach(r => {
+                    const k = getter(r) || 'Unknown';
+                    map.set(k, (map.get(k) || 0) + 1);
+                });
+                return Array.from(map.entries()).sort((a, b) => b[1] - a[1]).slice(0, limit);
+            };
+
+            const sections = [
+                ['Top Phone Models / Devices', topCounts(r => r.mdl || r.dt)],
+                ['Top OS', topCounts(r => r.os)],
+                ['Top Locations', topCounts(r => [r.ct, r.c].filter(Boolean).join(', ') || 'Unknown')]
+            ];
+            document.getElementById('statsBreakdowns').innerHTML = sections.map(([title, items]) => `
+                <div class="panel" style="padding:1rem;">
+                    <div class="panel-title" style="margin-bottom:0.6rem;padding-bottom:0.5rem;font-size:0.95rem;">
+                        <span>${escHtml(title)}</span>
+                    </div>
+                    <div class="stats-chip-list">
+                        ${items.map(([k, v]) => `<span class="stats-chip">${escHtml(k)}: <strong>${v}</strong></span>`).join('') || '<span class="stats-chip">No data</span>'}
+                    </div>
+                </div>
+            `).join('');
+
+            const filtered = q ? rows.filter(r => [r.mdl, r.dt, r.os, r.br, r.ct, r.rg, r.c, r.scr, r.vid].some(v => String(v || '').toLowerCase().includes(q))) : rows;
+            document.getElementById('statsTableCount').textContent = `${filtered.length} shown`;
+            const tbody = document.getElementById('statsTableBody');
+            if (!filtered.length) {
+                tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:1.5rem;">No matching browsers found.</td></tr>';
+                return;
+            }
+            tbody.innerHTML = filtered.map(r => {
+                const loc = [r.ct, r.rg, r.c].filter(Boolean).join(', ') || '—';
+                const mode = Number(r.pwa) === 1 ? 'PWA App' : 'Browser';
+                return `<tr>
+                    <td><strong>${escHtml(r.mdl || r.dt || 'Unknown')}</strong></td>
+                    <td>${escHtml(r.dt || '—')}</td>
+                    <td>${escHtml(r.os || '—')}</td>
+                    <td>${escHtml(r.br || '—')}</td>
+                    <td>${escHtml(r.scr || '—')}</td>
+                    <td>${mode}</td>
+                    <td>${escHtml(loc)}</td>
+                    <td>${Number(r.n || 1)}</td>
+                    <td>${escHtml(fmtVisitorTime(r.fs))}</td>
+                    <td>${escHtml(fmtVisitorTime(r.ls))}</td>
+                </tr>`;
+            }).join('');
+        }
+
+        function exportVisitorStatsCsv() {
+            if (!visitorStatsRows.length) { alert('Load stats first.'); return; }
+            const cols = ['vid', 'mdl', 'dt', 'os', 'br', 'scr', 'pwa', 'ct', 'rg', 'c', 'tz', 'n', 'fs', 'ls'];
+            const escCsv = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+            const lines = [cols.join(',')].concat(visitorStatsRows.map(r => cols.map(k => {
+                if ((k === 'fs' || k === 'ls') && r[k]) return escCsv(new Date(r[k]).toISOString());
+                return escCsv(r[k]);
+            }).join(',')));
+            const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'quizzy-visitors-' + new Date().toISOString().slice(0, 10) + '.csv';
+            a.click();
+            URL.revokeObjectURL(a.href);
         }
     </script>
 </body>
