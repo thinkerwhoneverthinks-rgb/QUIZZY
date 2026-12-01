@@ -5,13 +5,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Test Bookmarks — Quizzy</title>
-    <link rel="manifest" href="manifest.json">
-    <meta name="theme-color" content="#00bfa5">
-    <link rel="icon" href="icons/icon-512x512.png">
-    <link rel="apple-touch-icon" href="icons/icon-512x512.png">
-
     <link rel="stylesheet" href="style.css">
-    <link rel="stylesheet" href="test-cafe.css">
+    <link rel="stylesheet" href="quiz-core.css">
+    <link rel="stylesheet" href="quiz-components.css">
     <script src="app-shell.js"></script>
 
     <!-- MathJax 3.2.2 with Chemistry (mhchem), Physics (cancel), and NoErrors -->
@@ -45,26 +41,144 @@
         mjx-container[jax="CHTML"][display="true"] { overflow-x: auto; overflow-y: hidden; padding: 0.25rem 0; margin: 0.5rem 0; max-width: 100%; scrollbar-width: none !important; -ms-overflow-style: none !important; }
         .math-tex, mjx-container:not([display="true"]) { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; -webkit-overflow-scrolling: touch; scrollbar-width: none !important; -ms-overflow-style: none !important; }
         .math-tex::-webkit-scrollbar, mjx-container::-webkit-scrollbar, .katex::-webkit-scrollbar, .katex-display::-webkit-scrollbar, mjx-container[jax="CHTML"][display="true"]::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; background: transparent !important; }
-
-        .btn-rename-icon {
-            background: transparent;
-            border: none;
-            cursor: pointer;
-            font-size: 0.85rem;
-            padding: 2px 5px;
-            border-radius: 4px;
-            opacity: 0.7;
-            transition: all 0.2s;
-            line-height: 1;
-            margin-left: 0.3rem;
+        .page-hero {
+            text-align: center;
+            padding: 2.25rem 0 1.25rem;
+        }
+        .page-hero h1 {
+            font-size: 1.8rem;
+            font-weight: 800;
+            color: var(--text-primary);
+            margin-bottom: 0.45rem;
+            letter-spacing: -0.5px;
+        }
+        .page-hero p {
+            font-size: 0.9rem;
+            color: var(--text-muted);
+            line-height: 1.6;
+        }
+        .bookmark-manager {
+            padding: 0.5rem 0 2.5rem;
+        }
+        .manager-actions {
+            display: flex;
+            gap: 0.65rem;
+            margin-bottom: 1.25rem;
+            flex-wrap: wrap;
+        }
+        .manager-actions .btn {
+            font-size: 0.84rem;
+        }
+        .bm-grid {
+            display: flex;
+            flex-direction: column;
+            gap: 0.75rem;
+        }
+        .bm-folder-actions {
+            position: relative;
+            display: flex;
+            align-items: center;
+            z-index: 5;
+            flex-shrink: 0;
+        }
+        .bm-grid .subject-rect.folder-card {
+            overflow: visible;
+        }
+        .bm-grid .subject-rect.folder-card.menu-open {
+            z-index: 40;
+        }
+        .bm-more-btn {
+            width: 34px;
+            height: 34px;
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            background: var(--bg-primary);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            color: var(--text-muted);
+            font-size: 1.15rem;
+            font-weight: 700;
+            line-height: 1;
+            cursor: pointer;
+            transition: all 0.2s ease;
         }
-        .btn-rename-icon:hover {
-            opacity: 1;
-            background: rgba(255,255,255,0.12);
-            transform: scale(1.15);
+        .bm-more-btn:hover,
+        .bm-more-btn.active {
+            border-color: var(--accent);
+            color: var(--accent);
+        }
+        .bm-popover-menu {
+            display: none;
+            position: absolute;
+            top: calc(100% + 6px);
+            right: 0;
+            min-width: 162px;
+            background: var(--bg-elevated, var(--bg-card));
+            border: 1.5px solid var(--border);
+            border-radius: var(--radius-md);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+            padding: 0.32rem;
+            z-index: 60;
+            flex-direction: column;
+            gap: 0.15rem;
+        }
+        .bm-popover-menu.open {
+            display: flex;
+        }
+        .bm-popover-item {
+            display: flex;
+            align-items: center;
+            gap: 0.55rem;
+            width: 100%;
+            padding: 0.5rem 0.65rem;
+            border: none;
+            border-radius: var(--radius-sm);
+            background: transparent;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 0.83rem;
+            font-weight: 600;
+            text-align: left;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .bm-popover-item:hover {
+            background: var(--bg-hover);
+            color: var(--accent);
+        }
+        .bm-popover-item.danger {
+            color: var(--error);
+        }
+        .bm-popover-item.danger:hover {
+            background: var(--error-bg, rgba(239, 68, 68, 0.1));
+        }
+        .empty-bookmarks {
+            text-align: center;
+            padding: 3rem 1rem;
+            color: var(--text-muted);
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+        }
+        .empty-bookmarks-icon {
+            font-size: 3rem;
+            margin-bottom: 1rem;
+            opacity: 0.6;
+        }
+        .empty-bookmarks h3 {
+            font-size: 1.1rem;
+            color: var(--text-primary);
+            margin-bottom: 0.5rem;
+        }
+        .empty-bookmarks p {
+            font-size: 0.9rem;
+            line-height: 1.6;
+        }
+        @media (max-width: 480px) {
+            .page-hero { padding: 1.6rem 0 0.9rem; }
+            .page-hero h1 { font-size: 1.5rem; }
+            .manager-actions .btn { flex: 1 1 auto; min-width: 105px; }
         }
     </style>
 </head>
@@ -95,9 +209,12 @@
         <a href="./"><span class="mi-ico">🏠</span> Home</a>
         <a href="question-cafe/"><span class="mi-ico">☕</span> Question Cafe</a>
         <a href="test-cafe/"><span class="mi-ico">🧪</span> Test Cafe</a>
+        <a href="notes-cafe/"><span class="mi-ico">📖</span> Notes Cafe</a>
         <a href="question-cafe.html#history"><span class="mi-ico">🕐</span> Study History</a>
+        <a href="test-cafe.html#history"><span class="mi-ico">📊</span> Test History</a>
 
         <div class="menu-section">Saved</div>
+        <a href="downloads/"><span class="mi-ico">📥</span> Offline Downloads</a>
         <a href="bookmarks/"><span class="mi-ico">🔖</span> Question Bookmarks</a>
         <a href="test-bookmarks/"><span class="mi-ico">🧷</span> Test Bookmarks</a>
 
@@ -120,34 +237,209 @@
         <div class="menu-foot">Quizzy v3.0</div>
     </div>
 
-    <div class="tc-wrap">
-        <section class="tc-hero">
-            <h1>🧷 Test Bookmarks</h1>
-            <p>Questions you saved while reviewing a test. Tap → on any card to reopen it with its answer and explanation.</p>
-        </section>
+    <main class="container qc-container">
+        <!-- ===== SCREEN: TEST BOOKMARK FOLDERS ===== -->
+        <div class="screen active" id="screenBookmarkFolders">
+            <section class="page-hero">
+                <h1>🧷 Test Bookmarks</h1>
+                <p>Browse your test bookmark folders and click any folder to solve &amp; review your saved questions</p>
+            </section>
 
-        <div class="tb-manager-actions">
-            <button class="btn btn-ghost" onclick="exportTestBookmarks()">📤 Export</button>
-            <button class="btn btn-ghost" onclick="importTestBookmarks()">📥 Import</button>
-            <button class="btn btn-ghost" onclick="clearAllTestBookmarks()" style="color:var(--error);">🗑️ Clear All</button>
+            <section class="bookmark-manager">
+                <div class="manager-actions">
+                    <button class="btn btn-primary" onclick="createTbFolderHere()">➕ New Folder</button>
+                    <button class="btn btn-ghost" id="btnShareCurrentFolder" style="display:none;" onclick="shareCurrentTbFolder()">🔗 Share Folder</button>
+                    <button class="btn btn-ghost" onclick="exportTestBookmarks()">📤 Export</button>
+                    <button class="btn btn-ghost" onclick="importTestBookmarks()">📥 Import</button>
+                    <button class="btn btn-ghost" onclick="clearAllTestBookmarks()" style="color:var(--error);">🗑️ Clear All</button>
+                </div>
+                <div id="bookmarkTreeContainer"></div>
+            </section>
         </div>
 
-        <div id="tbFolderTree"></div>
-    </div>
+        <!-- ===== SCREEN: ONE BY ONE QUIZ ===== -->
+        <div class="screen" id="screenQuiz">
+            <div class="quiz-sticky-head">
+                <section class="quiz-header">
+                    <div class="quiz-back" onclick="backFromQuiz()">← Back</div>
+                    <button class="grid-toggle-btn" id="gridToggleBtn" onclick="toggleQuestionGrid()">
+                        <div class="grid-icon"><span></span><span></span><span></span><span></span></div>
+                        Grid
+                    </button>
+                    <div class="quiz-title-wrap">
+                        <div class="quiz-title" id="quizChapterTitle">Test Bookmarks</div>
+                        <div class="quiz-topic-name" id="quizTopicName"></div>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:0.4rem;">
+                        <div class="header-lang-pills" id="headerLangPills">
+                            <button class="header-lang-pill active" data-lang="en" onclick="setQuizLanguage('en')">EN</button>
+                            <button class="header-lang-pill" data-lang="hi" onclick="setQuizLanguage('hi')">HI</button>
+                        </div>
+                        <div class="quiz-progress" id="quizProgress">1 / 1</div>
+                    </div>
+                </section>
+                <div class="quiz-context-bar" id="quizContextBar">
+                    <span class="quiz-ctx-source" id="quizCtxSource" style="display:none;"></span>
+                    <span class="quiz-ctx-sep" id="quizCtxSourceSep" style="display:none;">›</span>
+                    <span class="quiz-ctx-chapter" id="quizCtxChapter"></span>
+                    <span class="quiz-ctx-sep" id="quizCtxSep">›</span>
+                    <span class="quiz-ctx-topic" id="quizCtxTopic"></span>
+                    <span class="quiz-ctx-sep" id="quizCtxQNumSep" style="display:none;">›</span>
+                    <span class="quiz-ctx-qnum" id="quizCtxQNum" style="display:none;"></span>
+                </div>
+                <div class="progress-track">
+                    <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+                </div>
+            </div>
+            <div class="qc-layout">
+                <div class="qc-main">
+                    <div id="quizContainer"></div>
+                    <div class="quiz-nav">
+                        <button class="nav-btn" id="btnPrev" onclick="prevQuestion()" disabled>← Previous</button>
+                        <button class="nav-btn" id="btnNext" onclick="nextQuestion()">Next →</button>
+                    </div>
+                </div>
+                <aside class="qc-pc-side" id="qcPcSideQuiz"></aside>
+            </div>
+        </div>
 
-    <footer class="footer" id="siteFooter">
+        <!-- ===== SCREEN: FULL QUIZ SCROLL ===== -->
+        <div class="screen" id="screenFullQuiz">
+            <div class="quiz-sticky-head">
+                <section class="quiz-header">
+                    <div class="quiz-back" onclick="backFromQuiz()">← Back</div>
+                    <button class="grid-toggle-btn" id="fullGridToggleBtn" onclick="toggleQuestionGrid()">
+                        <div class="grid-icon"><span></span><span></span><span></span><span></span></div>
+                        Grid
+                    </button>
+                    <div class="quiz-title-wrap">
+                        <div class="quiz-title" id="fullQuizTitle">Test Bookmarks</div>
+                        <div class="quiz-topic-name" id="fullQuizTopicName"></div>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:0.4rem;">
+                        <div class="header-lang-pills" id="fullHeaderLangPills">
+                            <button class="header-lang-pill active" data-lang="en" onclick="setQuizLanguage('en')">EN</button>
+                            <button class="header-lang-pill" data-lang="hi" onclick="setQuizLanguage('hi')">HI</button>
+                        </div>
+                        <div class="quiz-progress" id="fullQuizProgress">0 / 0</div>
+                    </div>
+                </section>
+                <div class="quiz-context-bar" id="fullQuizContextBar">
+                    <span class="quiz-ctx-source" id="fullQuizCtxSource" style="display:none;"></span>
+                    <span class="quiz-ctx-sep" id="fullQuizCtxSourceSep" style="display:none;">›</span>
+                    <span class="quiz-ctx-chapter" id="fullQuizCtxChapter"></span>
+                    <span class="quiz-ctx-sep" id="fullQuizCtxSep">›</span>
+                    <span class="quiz-ctx-topic" id="fullQuizCtxTopic"></span>
+                    <span class="quiz-ctx-sep" id="fullQuizCtxQNumSep" style="display:none;">›</span>
+                    <span class="quiz-ctx-qnum" id="fullQuizCtxQNum" style="display:none;"></span>
+                </div>
+                <div class="progress-track">
+                    <div class="progress-fill" id="fullProgressFill" style="width: 100%"></div>
+                </div>
+            </div>
+            <div class="qc-layout">
+                <div class="qc-main">
+                    <div class="full-quiz-container" id="fullQuizContainer"></div>
+                </div>
+                <aside class="qc-pc-side" id="qcPcSideFullQuiz"></aside>
+            </div>
+        </div>
+
+        <!-- ===== QUESTION GRID OVERLAY ===== -->
+        <div class="question-grid-overlay" id="gridOverlay" onclick="toggleQuestionGrid()"></div>
+        <div class="question-grid-panel" id="gridPanel">
+            <div class="grid-panel-header">
+                <h3>📋 Question Navigator</h3>
+                <div class="grid-close" onclick="toggleQuestionGrid()">✕</div>
+            </div>
+            <div class="grid-panel-body" id="gridPanelBody"></div>
+        </div>
+
+        <!-- ===== SCREEN: RESULTS ===== -->
+        <div class="screen" id="screenResults">
+            <section class="results-hero">
+                <h1>Quiz Complete! 🎉</h1>
+            </section>
+            <div class="results-card">
+                <div class="results-score-big" id="resultsScore">0</div>
+                <div class="results-label" id="resultsLabel">out of 0 correct</div>
+                <div class="results-percentage" id="resultsPercentage">0%</div>
+                <div class="results-time" id="resultsTime"></div>
+                <div class="results-stats-row">
+                    <div class="results-stat-box">
+                        <div class="value correct" id="statCorrect">0</div>
+                        <div class="label">Correct</div>
+                    </div>
+                    <div class="results-stat-box">
+                        <div class="value wrong" id="statWrong">0</div>
+                        <div class="label">Wrong</div>
+                    </div>
+                    <div class="results-stat-box">
+                        <div class="value skipped" id="statSkipped">0</div>
+                        <div class="label">Skipped</div>
+                    </div>
+                </div>
+                <div class="results-actions">
+                    <button class="btn btn-primary" onclick="reviewTest()">🔍 Review Answers</button>
+                    <button class="btn btn-primary" onclick="redoExercise('bookmark')">🔁 Redo</button>
+                    <button class="btn btn-ghost" onclick="backFromQuiz()">← Back to Bookmarks</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- ===== SCREEN: REVIEW MODE ===== -->
+        <div class="screen" id="screenReview">
+            <section class="quiz-header">
+                <div class="quiz-back" onclick="showResults()">← Back to Results</div>
+                <div class="quiz-title-wrap">
+                    <div class="quiz-title">Review Answers</div>
+                </div>
+                <div></div>
+            </section>
+            <div class="review-header">
+                <h2>Answer Review</h2>
+                <p>See what you got right and where you went wrong</p>
+            </div>
+            <div class="review-filter-bar">
+                <button class="review-filter-btn active" onclick="filterReview('all')" id="filterAll">All</button>
+                <button class="review-filter-btn" onclick="filterReview('correct')" id="filterCorrect">Correct</button>
+                <button class="review-filter-btn" onclick="filterReview('wrong')" id="filterWrong">Wrong</button>
+                <button class="review-filter-btn" onclick="filterReview('skipped')" id="filterSkipped">Skipped</button>
+            </div>
+            <div id="reviewContainer"></div>
+        </div>
+    </main>
+
+    <!-- Offline Status Bar -->
+    <div class="offline-indicator" id="offlineIndicator">📴 Offline Mode</div>
+
+    <footer class="footer">
         <p>Quizzy v3.0 — Built for learners</p>
     </footer>
 
-    <script src="test-bookmarks.js"></script>
     <script>
-        window.addEventListener('DOMContentLoaded', () => {
-            renderTestBookmarkManager();
+        window.QUIZZY_TEST_BOOKMARKS_PAGE = true;
+    </script>
+    <script src="quiz-core.js"></script>
+    <script src="quiz-acrolly-render.js"></script>
+    <script src="quiz-pyqhub-render.js"></script>
+    <script src="quiz-offline.js"></script>
+    <script src="quiz-nav.js"></script>
+    <script src="quiz-screens.js"></script>
+    <script src="quiz-render.js"></script>
+    <script src="quiz-interact.js"></script>
+    <script src="quiz-review.js"></script>
+    <script src="test-bookmarks.js"></script>
+    <script src="quiz-history.js"></script>
 
-            if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { /* ignore */ });
-            }
-        });
+    <script>
+        try { history.replaceState({ bmPath: [] }, ''); } catch (e) {}
+        renderTestBookmarkManager();
+        hydrateTestBookmarksFromVaultIfLarger(renderTestBookmarkManager);
+        checkAndShowOfflineStatus();
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+        }
     </script>
 </body>
 </html>

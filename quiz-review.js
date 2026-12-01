@@ -367,7 +367,7 @@ function renderResultsActions() {
         <button class="btn btn-primary" onclick="reviewTest()">🔍 Review Answers</button>
         <button class="btn btn-primary" onclick="redoExercise('${exKey}')">🔁 Redo (Fresh Attempt)</button>
         <button class="btn btn-ghost" onclick="resetExercise('${exKey}')" style="color:var(--error);">🔄 Reset Progress</button>
-        <button class="btn btn-ghost" onclick="goToRoot()">← Choose Another Subject</button>
+        <button class="btn btn-ghost" onclick="chooseAnotherExercise()">← Choose Another Exercise</button>
     `;
 }
 

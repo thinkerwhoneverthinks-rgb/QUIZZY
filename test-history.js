@@ -58,6 +58,14 @@ function clearAllAttempts() {
     localStorage.removeItem(TEST_ATTEMPTS_KEY);
 }
 
+function clearAttemptsByKind(isCustom) {
+    const remaining = getTestAttempts().filter(a => {
+        const entryIsCustom = Boolean(a && a.source && a.source.kind === 'custom');
+        return isCustom ? !entryIsCustom : entryIsCustom;
+    });
+    saveTestAttempts(remaining);
+}
+
 /* Groups the history by paper, newest activity first. */
 function groupedAttemptHistory() {
     const groups = new Map();

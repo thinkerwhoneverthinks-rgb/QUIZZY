@@ -71,6 +71,67 @@ function showChapters() {
     }
 }
 
+function findFolderTrailForFile(node, targetPath, trail) {
+    const acc = trail || [];
+    if (!node || !targetPath) return null;
+    if (Array.isArray(node.files)) {
+        for (const f of node.files) {
+            const p = typeof f === 'object' ? (f.path || f.file || '') : f;
+            if (p === targetPath) return acc;
+        }
+    }
+    if (Array.isArray(node.subsections)) {
+        for (const sub of node.subsections) {
+            const found = findFolderTrailForFile(sub, targetPath, acc.concat(sub));
+            if (found) return found;
+        }
+    }
+    return null;
+}
+
+async function chooseAnotherExercise() {
+    if (typeof clearActiveExercise === 'function') clearActiveExercise();
+    if (typeof clearQuestionBuffer === 'function') clearQuestionBuffer();
+    closeGrid();
+    stopTestTimer();
+
+    if (typeof subjectData !== 'undefined' && subjectData && subjectData.chapters && subjectData.chapters.length > 1) {
+        showChapters();
+        return;
+    }
+
+    if (typeof currentDirectory !== 'undefined' && (!currentDirectory || currentDirectory.length === 0)) {
+        if (typeof currentFileName === 'string' && currentFileName) {
+            if (typeof manifestRoot === 'undefined' || !manifestRoot) {
+                try {
+                    const res = await fetch('data/manifest.json');
+                    if (res.ok) manifestRoot = await res.json();
+                } catch (e) { /* ignore */ }
+            }
+            if (typeof manifestRoot !== 'undefined' && manifestRoot) {
+                const trail = findFolderTrailForFile(manifestRoot, currentFileName);
+                if (trail && trail.length > 0) {
+                    currentDirectory = trail;
+                }
+            }
+        }
+    }
+
+    if (typeof currentDirectory !== 'undefined' && currentDirectory && currentDirectory.length > 0) {
+        if (typeof renderTree === 'function') {
+            renderTree(currentDirectory[currentDirectory.length - 1]);
+        }
+        showSubjects();
+        return;
+    }
+
+    if (typeof goToRoot === 'function') {
+        goToRoot();
+    } else {
+        showSubjects();
+    }
+}
+
 function showQuiz(startIndex) {
     if (!currentChapter) { showChapters(); return; }
     currentMode = 'onebyone';

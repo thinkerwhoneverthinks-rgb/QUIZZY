@@ -53,6 +53,14 @@ function tcTypeset(el) {
 
 // ==================== BOOT ====================
 async function initTestCafe() {
+    if (typeof hydrateTestBookmarksFromVaultIfLarger === 'function') {
+        hydrateTestBookmarksFromVaultIfLarger(() => {
+            if (typeof onTestBookmarkChanged === 'function' && TS && TS.mode !== 'idle') {
+                onTestBookmarkChanged();
+            }
+        });
+    }
+
     if (location.hash && location.hash.startsWith('#test:')) {
         const fn = decodeURIComponent(location.hash.substring('#test:'.length));
         history.replaceState(null, '', location.pathname);
@@ -81,8 +89,10 @@ async function initTestCafe() {
         testDirectory = [];
         renderTestTree();
         renderResumeBanner();
-        if (location.hash === '#history') {
-            showTestHistory();
+        if (location.hash === '#custom-history') {
+            showTestHistory('custom');
+        } else if (location.hash === '#history') {
+            showTestHistory('tests');
         } else {
             showTcScreen('scHome');
             pushTcHistory({ cafe: 'test', tcScreen: 'scHome', dirLen: 0 }, true);
@@ -557,20 +567,35 @@ function startPendingTest() {
 }
 
 // ==================== TEST HISTORY ====================
-function showTestHistory() {
+let activeTestHistoryTab = 'tests'; // 'tests' | 'custom'
+
+function showTestHistory(initialTab) {
+    if (initialTab === 'custom' || initialTab === 'tests') {
+        activeTestHistoryTab = initialTab;
+    }
     renderTestHistory();
     showTcScreen('scHistory');
     pushTcHistory({ cafe: 'test', tcScreen: 'scHistory' });
+}
+
+function switchTestHistoryTab(tab) {
+    activeTestHistoryTab = tab === 'custom' ? 'custom' : 'tests';
+    renderTestHistory();
 }
 
 function renderTestHistory() {
     const el = document.getElementById('historyBody');
     if (!el) return;
 
-    const groups = groupedAttemptHistory();
-    const totalAttempts = groups.reduce((n, g) => n + g.attempts.length, 0);
+    const allGroups = groupedAttemptHistory();
+    const regularGroups = allGroups.filter(g => g.kind !== 'custom');
+    const customGroups = allGroups.filter(g => g.kind === 'custom');
 
-    if (groups.length === 0) {
+    const regularAttempts = regularGroups.reduce((n, g) => n + g.attempts.length, 0);
+    const customAttempts = customGroups.reduce((n, g) => n + g.attempts.length, 0);
+    const totalAttempts = regularAttempts + customAttempts;
+
+    if (allGroups.length === 0) {
         el.innerHTML = `
             <button class="tc-back-link" onclick="goTestHome()">← Back to Test Cafe</button>
             <div class="tb-empty">
@@ -582,36 +607,78 @@ function renderTestHistory() {
         return;
     }
 
+    const isCustomTab = activeTestHistoryTab === 'custom';
+    const groups = isCustomTab ? customGroups : regularGroups;
+    const shownAttempts = isCustomTab ? customAttempts : regularAttempts;
+
+    const emptyTabHtml = isCustomTab ? `
+        <div class="tb-empty">
+            <div class="tb-empty-icon">⚙️</div>
+            <h3>No custom test history yet</h3>
+            <p>Combine sections with <strong>Create Custom Test</strong> and your attempts will appear here separately.</p>
+            <button class="btn btn-primary" style="margin-top:1.25rem;" onclick="showTestCustomBuilder()">⚙️ Create Custom Test</button>
+        </div>` : `
+        <div class="tb-empty">
+            <div class="tb-empty-icon">📝</div>
+            <h3>No regular test history yet</h3>
+            <p>Finished paper attempts appear here, while your custom tests are kept under <strong>Custom Test History</strong>.</p>
+            <button class="btn btn-primary" style="margin-top:1.25rem;" onclick="goTestHome()">🧪 Browse tests</button>
+        </div>`;
+
     el.innerHTML = `
         <button class="tc-back-link" onclick="goTestHome()">← Back to Test Cafe</button>
         <section class="tc-hero" style="padding-top:1rem;">
             <h1>📊 Test History</h1>
-            <p>${totalAttempts} attempt${totalAttempts !== 1 ? 's' : ''} across ${groups.length} test${groups.length !== 1 ? 's' : ''}, saved on this device.</p>
+            <p>${totalAttempts} total attempt${totalAttempts !== 1 ? 's' : ''} saved on this device.</p>
         </section>
 
-        ${groups.map((g, gi) => `
-            <div class="hist-group">
-                <div class="hist-group-head">
-                    <div>
-                        <div class="hist-group-name">${g.kind === 'custom' ? '⚙️' : '📝'} ${tcEsc(g.testName)}</div>
-                        <div class="hist-group-meta">
-                            ${g.attempts.length} attempt${g.attempts.length !== 1 ? 's' : ''}
-                            · best ${g.best.toFixed(2)} / ${g.maxScore}
-                            · last on ${formatAttemptDate(g.lastAt)}
-                        </div>
-                    </div>
-                    ${g.kind === 'file' && g.attempts[0].source && g.attempts[0].source.file ? `
-                        <button class="btn btn-ghost btn-sm" onclick="openTestDetail('${tbAttr(g.attempts[0].source.file)}')">
-                            🔄 Re-attempt
-                        </button>` : ''}
-                </div>
-                ${renderAttemptList(g.attempts, 'Attempts')}
-            </div>
-        `).join('')}
+        <div class="history-tabs" role="tablist">
+            <button type="button" class="history-tab ${!isCustomTab ? 'active' : ''}" onclick="switchTestHistoryTab('tests')">
+                📝 Test History (${regularAttempts})
+            </button>
+            <button type="button" class="history-tab ${isCustomTab ? 'active' : ''}" onclick="switchTestHistoryTab('custom')">
+                ⚙️ Custom Test History (${customAttempts})
+            </button>
+        </div>
 
-        <div class="rs-actions secondary">
-            <button class="btn btn-ghost" onclick="wipeTestHistory()" style="color:var(--error);">🗑️ Clear all history</button>
-        </div>`;
+        ${groups.length === 0 ? emptyTabHtml : `
+            ${groups.map(g => `
+                <div class="hist-group">
+                    <div class="hist-group-head">
+                        <div>
+                            <div class="hist-group-name">${g.kind === 'custom' ? '⚙️' : '📝'} ${tcEsc(g.testName)}</div>
+                            <div class="hist-group-meta">
+                                ${g.attempts.length} attempt${g.attempts.length !== 1 ? 's' : ''}
+                                · best ${g.best.toFixed(2)} / ${g.maxScore}
+                                · last on ${formatAttemptDate(g.lastAt)}
+                            </div>
+                        </div>
+                        ${g.kind === 'file' && g.attempts[0].source && g.attempts[0].source.file ? `
+                            <button class="btn btn-ghost btn-sm" onclick="openTestDetail('${tbAttr(g.attempts[0].source.file)}')">
+                                🔄 Re-attempt
+                            </button>` : ''}
+                    </div>
+                    ${renderAttemptList(g.attempts, 'Attempts')}
+                </div>
+            `).join('')}
+
+            <div class="rs-actions secondary">
+                <button class="btn btn-ghost" onclick="wipeTabTestHistory(${isCustomTab})" style="color:var(--error);">
+                    🗑️ Clear ${isCustomTab ? 'Custom Test' : 'Test'} History (${shownAttempts})
+                </button>
+            </div>
+        `}`;
+}
+
+function wipeTabTestHistory(isCustom) {
+    const label = isCustom ? 'Custom Test History' : 'Test History';
+    if (!confirm(`Delete all saved attempts in ${label}? The other tab will not be affected.`)) return;
+    if (typeof clearAttemptsByKind === 'function') {
+        clearAttemptsByKind(isCustom);
+    } else {
+        clearAllAttempts();
+    }
+    renderTestHistory();
 }
 
 function removeAttempt(id) {
@@ -1418,6 +1485,7 @@ function buildTcQuestionCardHtml(index) {
         ${renderMatchLists(q)}
         ${q.type === 'integer' ? renderIntegerInput(q, rec) : renderOptions(q, rec)}
         ${TS.mode !== 'test' ? renderSolutionBlock(q) : ''}
+        ${TS.mode !== 'test' && typeof renderTcQuestionCardFooter === 'function' ? renderTcQuestionCardFooter(q, index) : ''}
     `;
 }
 
@@ -1956,6 +2024,9 @@ function onTestBookmarkChanged() {
         const bookmarked = isTestQuestionBookmarked(q);
         bmBtn.classList.toggle('on', Boolean(bookmarked));
         bmBtn.title = bookmarked ? 'Remove bookmark' : 'Bookmark this question';
+        if (TS.mode !== 'test' && typeof _syncTcCardNoteFooter === 'function') {
+            _syncTcCardNoteFooter(TS.currentIndex);
+        }
         return;
     }
     renderQuestion();

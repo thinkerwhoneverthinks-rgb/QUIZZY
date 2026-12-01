@@ -484,7 +484,9 @@ function buildBackup() {
             bookmarks: (typeof window !== 'undefined' && window._quizzyVaultBookmarksCache)
                 ? window._quizzyVaultBookmarksCache
                 : readJSON(QUIZZY_DATA_KEYS.bookmarks, {}),
-            testBookmarks: readJSON(QUIZZY_DATA_KEYS.testBookmarks, {}),
+            testBookmarks: (typeof window !== 'undefined' && window._quizzyVaultTestBookmarksCache)
+                ? window._quizzyVaultTestBookmarksCache
+                : readJSON(QUIZZY_DATA_KEYS.testBookmarks, {}),
             ncertBookmarks: readJSON(QUIZZY_DATA_KEYS.ncertBookmarks, {}),
             ncertHighlights: readJSON(QUIZZY_DATA_KEYS.ncertHighlights, {}),
             testAttempts: readJSON(QUIZZY_DATA_KEYS.testAttempts, []),
@@ -676,7 +678,7 @@ function mergeBookmarkTreeNodes(targetNode, incomingNode) {
 /* Writes one bookmark store back to localStorage, keeping local entries
    (unless mode is 'replace') and skipping incoming ones already held. */
 function mergeBookmarkStore(storageKey, incoming, mode) {
-    if (storageKey === QUIZZY_DATA_KEYS.bookmarks || (incoming && incoming.__tree__ === 1)) {
+    if (storageKey === QUIZZY_DATA_KEYS.bookmarks || storageKey === QUIZZY_DATA_KEYS.testBookmarks || (incoming && incoming.__tree__ === 1)) {
         var targetTree = mode === 'replace'
             ? { __tree__: 1, folders: {}, bookmarks: [] }
             : normalizeBookmarkTree(readJSON(storageKey, {}));
@@ -845,7 +847,7 @@ function importQuizzyFile(file, mode) {
         if (backup && typeof backup === 'object' && !isStructuredBackup) {
             var fileName = (file && file.name) ? file.name.toLowerCase() : '';
             var isTreeBm = isBookmarkTreeShape(backup);
-            var isTestBm = !isTreeBm && fileName.indexOf('test-bookmark') !== -1;
+            var isTestBm = fileName.indexOf('test-bookmark') !== -1 || backup.store === 'testBookmarks';
             var isQuestBm = isTreeBm || fileName.indexOf('bookmark') !== -1 || fileName.indexOf('studycafe') !== -1;
             var normDirect = isTreeBm ? normalizeBookmarkTree(backup) : normalizeLegacyBookmarkStore(backup);
             var directSecs = isTreeBm ? Object.keys(normDirect.folders || {}) : Object.keys(normDirect);
@@ -2420,30 +2422,38 @@ function rebuildBookmarkTreeFromRecords(records, folderPaths) {
 }
 
 function flattenTestBookmarksToRecords(raw) {
-    var norm = normalizeLegacyBookmarkStore(raw || {});
-    var out = [];
-    Object.keys(norm).forEach(function (sec) {
-        Object.keys(norm[sec] || {}).forEach(function (sub) {
-            var arr = norm[sec][sub];
-            if (!Array.isArray(arr)) return;
-            arr.forEach(function (entry, idx) {
-                var stable = bookmarkEntryStableId(entry, idx);
-                out.push({ uid: sec + '\u001f' + sub + '::' + stable, section: sec, sub: sub, entry: entry });
-            });
-        });
-    });
-    return out;
+    var norm = normalizeBookmarkTree(raw || {});
+    var flat = flattenBookmarkTreeToRecords(norm);
+    return {
+        records: flat.records,
+        folderPaths: flat.folderPaths
+    };
 }
 
-function rebuildTestBookmarksFromRecords(records) {
-    var out = {};
+function normalizeTestBookmarkVaultRecord(r) {
+    if (!r || !r.entry) return null;
+    if (Array.isArray(r.path)) return r;
+    var sec = r.section || '';
+    var sub = r.sub || '';
+    var pathArr = [];
+    if (sec) pathArr.push(sec);
+    if (sub && sub !== '__direct__') pathArr.push(sub);
+    var stable = r.stable || bookmarkEntryStableId(r.entry, 0);
+    return {
+        uid: pathArr.join('\u001f') + '::' + stable,
+        path: pathArr,
+        stable: stable,
+        entry: r.entry
+    };
+}
+
+function rebuildTestBookmarksFromRecords(records, folderPaths) {
+    var normRecs = [];
     (records || []).forEach(function (r) {
-        if (!r || !r.entry) return;
-        if (!out[r.section]) out[r.section] = {};
-        if (!Array.isArray(out[r.section][r.sub])) out[r.section][r.sub] = [];
-        out[r.section][r.sub].push(r.entry);
+        var nr = normalizeTestBookmarkVaultRecord(r);
+        if (nr) normRecs.push(nr);
     });
-    return out;
+    return rebuildBookmarkTreeFromRecords(normRecs, folderPaths || []);
 }
 
 function safeSetLocalStorageItem(key, jsonStr) {
@@ -2459,13 +2469,15 @@ function syncBackupToLocalStorageSafe(backup) {
     var d = (backup && backup.data) ? backup.data : {};
     var trimmed = false;
     var bookmarksOverflow = false;
+    var testBookmarksOverflow = false;
 
     if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.bookmarks, JSON.stringify(normalizeBookmarkTree(d.bookmarks || {})))) {
         trimmed = true;
         bookmarksOverflow = true;
     }
-    if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.testBookmarks, JSON.stringify(d.testBookmarks || {}))) {
+    if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.testBookmarks, JSON.stringify(normalizeBookmarkTree(d.testBookmarks || {})))) {
         trimmed = true;
+        testBookmarksOverflow = true;
     }
     if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.ncertBookmarks, JSON.stringify(d.ncertBookmarks || {}))) trimmed = true;
     if (!safeSetLocalStorageItem(QUIZZY_DATA_KEYS.ncertHighlights, JSON.stringify(d.ncertHighlights || {}))) trimmed = true;
@@ -2552,8 +2564,11 @@ async function mergeBackupIntoVaultAndStorage(incomingRaw, mode, opts) {
     var curHist = isReplace ? [] : await vaultGetAll(db, 'history');
     var curCHist = isReplace ? [] : await vaultGetAll(db, 'customHistory');
     var curFolderPaths = isReplace ? [] : ((await vaultGetKV(db, 'folderPaths')) || []);
+    var curTbFolderPaths = isReplace ? [] : ((await vaultGetKV(db, 'tbFolderPaths')) || []);
     var curBmOverflow = isReplace ? false : Boolean(await vaultGetKV(db, 'bookmarksOverflow'));
+    var curTbOverflow = isReplace ? false : Boolean(await vaultGetKV(db, 'testBookmarksOverflow'));
     var allowReplaceBm = Boolean(options.replaceBookmarksFromLocal && (!curBmOverflow || options.authoritativeBookmarkEdit));
+    var allowReplaceTb = Boolean(options.replaceTestBookmarksFromLocal && (!curTbOverflow || options.authoritativeTestBookmarkEdit));
     var curNcertBm = isReplace ? {} : ((await vaultGetKV(db, 'ncertBookmarks')) || {});
     var curNcertHl = isReplace ? {} : ((await vaultGetKV(db, 'ncertHighlights')) || {});
     var curExSess = isReplace ? {} : ((await vaultGetKV(db, 'exerciseSessions')) || {});
@@ -2590,21 +2605,37 @@ async function mergeBackupIntoVaultAndStorage(incomingRaw, mode, opts) {
     if (inc.bookmarks) absorbBookmarkTree(inc.bookmarks, true);
 
     var tbMap = new Map();
-    curTb.forEach(function (r) { if (r && r.uid) tbMap.set(r.uid, r); });
-    var addedTestBookmarks = 0;
-    if (localNow && localNow.data && localNow.data.testBookmarks) {
-        flattenTestBookmarksToRecords(localNow.data.testBookmarks).forEach(function (r) {
-            if (!tbMap.has(r.uid)) tbMap.set(r.uid, r);
+    if (!allowReplaceTb) {
+        curTb.forEach(function (r) {
+            var nr = normalizeTestBookmarkVaultRecord(r);
+            if (nr && nr.uid) tbMap.set(nr.uid, nr);
         });
     }
-    if (inc.testBookmarks) {
-        flattenTestBookmarksToRecords(inc.testBookmarks).forEach(function (r) {
-            if (!tbMap.has(r.uid)) {
-                tbMap.set(r.uid, r);
-                addedTestBookmarks++;
+    var addedTestBookmarks = 0;
+    var tbFolderPathSet = new Map();
+    if (!allowReplaceTb) {
+        curTbFolderPaths.forEach(function (p) { if (Array.isArray(p)) tbFolderPathSet.set(p.join('\u001f'), p); });
+    }
+
+    function absorbTestBookmarkTree(tree, countNew) {
+        if (!tree || typeof tree !== 'object') return;
+        var flat = flattenTestBookmarksToRecords(tree);
+        flat.folderPaths.forEach(function (p) { tbFolderPathSet.set(p.join('\u001f'), p); });
+        flat.records.forEach(function (rec) {
+            if (!tbMap.has(rec.uid)) {
+                tbMap.set(rec.uid, rec);
+                if (countNew) addedTestBookmarks++;
+            } else {
+                var prev = tbMap.get(rec.uid);
+                tbMap.set(rec.uid, Object.assign({}, prev, {
+                    entry: mergeBookmarkEntryPreferRicher(prev.entry, rec.entry)
+                }));
             }
         });
     }
+
+    if (localNow && localNow.data && localNow.data.testBookmarks) absorbTestBookmarkTree(localNow.data.testBookmarks, false);
+    if (inc.testBookmarks) absorbTestBookmarkTree(inc.testBookmarks, true);
 
     function mergeByIdList(curArr, localArr, incArr, sortField) {
         var byId = new Map();
@@ -2676,6 +2707,7 @@ async function mergeBackupIntoVaultAndStorage(incomingRaw, mode, opts) {
 
     var allBookmarks = Array.from(bmMap.values());
     var allFolderPaths = Array.from(folderPathSet.values());
+    var allTbFolderPaths = Array.from(tbFolderPathSet.values());
     var allTestBm = Array.from(tbMap.values());
 
     await new Promise(function (resolve, reject) {
@@ -2696,6 +2728,7 @@ async function mergeBackupIntoVaultAndStorage(incomingRaw, mode, opts) {
         rewriteStore('customHistory', cHistRes.list);
         var kv = tx.objectStore('kv');
         kv.put({ key: 'folderPaths', value: allFolderPaths });
+        kv.put({ key: 'tbFolderPaths', value: allTbFolderPaths });
         kv.put({ key: 'ncertBookmarks', value: curNcertBm });
         kv.put({ key: 'ncertHighlights', value: curNcertHl });
         kv.put({ key: 'exerciseSessions', value: curExSess });
@@ -2711,7 +2744,7 @@ async function mergeBackupIntoVaultAndStorage(incomingRaw, mode, opts) {
         exportedAt: new Date().toISOString(),
         data: {
             bookmarks: rebuildBookmarkTreeFromRecords(allBookmarks, allFolderPaths),
-            testBookmarks: rebuildTestBookmarksFromRecords(allTestBm),
+            testBookmarks: rebuildTestBookmarksFromRecords(allTestBm, allTbFolderPaths),
             ncertBookmarks: curNcertBm,
             ncertHighlights: curNcertHl,
             testAttempts: taRes.list,
@@ -2728,11 +2761,16 @@ async function mergeBackupIntoVaultAndStorage(incomingRaw, mode, opts) {
     if (!options.vaultOnly) {
         var syncRes = syncBackupToLocalStorageSafe(rebuiltBackup);
         storageQuotaTrimmed = Boolean(syncRes && syncRes.trimmed);
-        if (syncRes && typeof syncRes.bookmarksOverflow === 'boolean') {
+        if (syncRes && (typeof syncRes.bookmarksOverflow === 'boolean' || typeof syncRes.testBookmarksOverflow === 'boolean')) {
             try {
                 await new Promise(function (resolve) {
                     var txOv = db.transaction('kv', 'readwrite');
-                    txOv.objectStore('kv').put({ key: 'bookmarksOverflow', value: syncRes.bookmarksOverflow });
+                    if (typeof syncRes.bookmarksOverflow === 'boolean') {
+                        txOv.objectStore('kv').put({ key: 'bookmarksOverflow', value: syncRes.bookmarksOverflow });
+                    }
+                    if (typeof syncRes.testBookmarksOverflow === 'boolean') {
+                        txOv.objectStore('kv').put({ key: 'testBookmarksOverflow', value: syncRes.testBookmarksOverflow });
+                    }
                     txOv.oncomplete = function () { resolve(); };
                     txOv.onerror = function () { resolve(); };
                 });
@@ -2747,7 +2785,8 @@ async function mergeBackupIntoVaultAndStorage(incomingRaw, mode, opts) {
         addedHistory: histRes.added + cHistRes.added,
         totalBookmarks: allBookmarks.length,
         storageQuotaTrimmed: storageQuotaTrimmed,
-        rebuiltBookmarksTree: rebuiltBackup.data.bookmarks
+        rebuiltBookmarksTree: rebuiltBackup.data.bookmarks,
+        rebuiltTestBookmarksTree: rebuiltBackup.data.testBookmarks
     };
 }
 
@@ -2759,6 +2798,7 @@ async function buildFullBackupAsync() {
         var bmRecs = await vaultGetAll(db, 'bookmarks');
         var folderPaths = (await vaultGetKV(db, 'folderPaths')) || [];
         var tbRecs = await vaultGetAll(db, 'testBookmarks');
+        var tbFolderPaths = (await vaultGetKV(db, 'tbFolderPaths')) || [];
         var ta = await vaultGetAll(db, 'testAttempts');
         var ea = await vaultGetAll(db, 'exerciseAttempts');
         var hist = await vaultGetAll(db, 'history');
@@ -2774,7 +2814,7 @@ async function buildFullBackupAsync() {
             exportedAt: new Date().toISOString(),
             data: {
                 bookmarks: res && res.rebuiltBookmarksTree ? res.rebuiltBookmarksTree : rebuildBookmarkTreeFromRecords(bmRecs, folderPaths),
-                testBookmarks: rebuildTestBookmarksFromRecords(tbRecs),
+                testBookmarks: res && res.rebuiltTestBookmarksTree ? res.rebuiltTestBookmarksTree : rebuildTestBookmarksFromRecords(tbRecs, tbFolderPaths),
                 ncertBookmarks: (await vaultGetKV(db, 'ncertBookmarks')) || local.data.ncertBookmarks,
                 ncertHighlights: (await vaultGetKV(db, 'ncertHighlights')) || local.data.ncertHighlights,
                 testAttempts: ta.length ? ta : local.data.testAttempts,
@@ -2803,6 +2843,18 @@ async function loadBookmarksTreeFromVault() {
     }
 }
 
+async function loadTestBookmarksTreeFromVault() {
+    try {
+        var db = await openQuizzyVault();
+        var tbRecs = await vaultGetAll(db, 'testBookmarks');
+        var tbFolderPaths = (await vaultGetKV(db, 'tbFolderPaths')) || [];
+        if (tbRecs.length === 0 && tbFolderPaths.length === 0) return null;
+        return rebuildTestBookmarksFromRecords(tbRecs, tbFolderPaths);
+    } catch (e) {
+        return null;
+    }
+}
+
 function syncLocalToVault(opts) {
     try {
         return mergeBackupIntoVaultAndStorage(buildBackup(), 'merge', Object.assign({ vaultOnly: true }, opts || {}));
@@ -2819,6 +2871,7 @@ function scheduleVaultBackgroundSync() {
 
 window.syncLocalToVault = syncLocalToVault;
 window.loadBookmarksTreeFromVault = loadBookmarksTreeFromVault;
+window.loadTestBookmarksTreeFromVault = loadTestBookmarksTreeFromVault;
 
 /* ---- Compression & Cloudflare Worker Share helpers ---- */
 function uint8ToBase64(u8) {
