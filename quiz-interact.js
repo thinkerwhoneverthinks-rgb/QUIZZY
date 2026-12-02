@@ -20,64 +20,47 @@ function _applyRevealInPlace(idx, opts = {}) {
     const optContainer = card.querySelector('.mcq-options') || card.querySelector('#' + containerId) || document.getElementById(containerId);
 
     if (optContainer) {
+        const showTextFlags = typeof currentMode !== 'undefined' && currentMode === 'test';
         const optEls = optContainer.querySelectorAll('.mcq-option');
         optEls.forEach((el, i) => {
-            const isChosen = selected.includes(i);
-            const isCorrect = isCorrectOption(q, i);
+            const info = getOptionRevealInfo(q, i, selected, showTextFlags);
 
             // Reset state classes
-            el.classList.remove('selected', 'correct', 'wrong', 'partial');
+            el.classList.remove('selected', 'correct', 'correct-unmarked', 'wrong', 'partial');
 
-            if (isChosen) el.classList.add('selected');
-            if (isCorrect && isChosen) {
-                el.classList.add('correct');
-            } else if (isCorrect) {
-                el.classList.add('correct');
-            } else if (isChosen) {
-                el.classList.add('wrong');
-            }
-            if (isMulti && isChosen && isCorrect && !allCorrectSelected(q, selected)) {
-                el.classList.add('partial');
-            }
+            if (info.isChosen) el.classList.add('selected');
+            if (info.statusCls) el.classList.add(info.statusCls);
+            if (info.isPartial) el.classList.add('partial');
 
             // Disable further clicks
             el.removeAttribute('onclick');
             el.style.cursor = 'default';
 
-            // Update / insert flag text
+            // Update / insert flag text (test mode only; removed in practice modes)
             let flagEl = el.querySelector('.mcq-flag');
-            let flagText = '';
-            if (isCorrect && isChosen) {
-                flagText = 'Correct (Marked By You)';
-            } else if (isCorrect) {
-                flagText = 'Correct (Not Marked By You)';
-            } else if (isChosen) {
-                flagText = 'Incorrect (Marked By You)';
-            }
-
-            if (flagText) {
+            if (info.flag) {
                 if (!flagEl) {
                     flagEl = document.createElement('div');
                     flagEl.className = 'mcq-flag';
                     const textBody = el.querySelector('.mcq-text');
                     if (textBody) textBody.appendChild(flagEl);
                 }
-                flagEl.textContent = flagText;
+                flagEl.textContent = info.flag;
             } else if (flagEl) {
                 flagEl.remove();
             }
 
-            // Compact badge handling
+            // Compact badge handling (test mode only; removed in practice modes)
             let badgeEl = el.querySelector('.mcq-compact-flag-badge');
-            if (flagText) {
+            if (info.compactBadge) {
                 if (!badgeEl && el.classList.contains('mcq-compact-block')) {
                     badgeEl = document.createElement('div');
                     badgeEl.className = 'mcq-compact-flag-badge';
                     el.appendChild(badgeEl);
                 }
                 if (badgeEl) {
-                    badgeEl.textContent = flagText.includes('Correct') ? '✓' : '✕';
-                    badgeEl.title = flagText;
+                    badgeEl.textContent = info.compactBadge;
+                    badgeEl.title = info.flag;
                 }
             } else if (badgeEl) {
                 badgeEl.remove();

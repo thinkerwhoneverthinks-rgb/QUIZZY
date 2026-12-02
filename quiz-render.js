@@ -1328,42 +1328,71 @@ function isCompactOptionList(options, optImages) {
 
 /* The single source of truth for what one option row looks like, shared by every
    question type and by both practice and test mode. */
+/**
+ * Computes the reveal CSS class and optional flag/badge text for an option.
+ * Practice modes show color-only feedback (distinguishing unmarked correct
+ * options with `.correct-unmarked`), while test review keeps text labels.
+ */
+function getOptionRevealInfo(q, optIdx, selected, showTextFlags) {
+    const isChosen = selected.includes(optIdx);
+    const isCorrect = isCorrectOption(q, optIdx);
+    const isPartial = q.type === 'multi_mcq' && isChosen && isCorrect && !allCorrectSelected(q, selected);
+
+    let statusCls = '';
+    let flag = '';
+    let compactBadge = '';
+
+    if (isCorrect && isChosen) {
+        statusCls = 'correct';
+        if (showTextFlags) {
+            flag = 'Correct (Marked By You)';
+            compactBadge = '✓';
+        }
+    } else if (isCorrect) {
+        statusCls = showTextFlags ? 'correct' : 'correct-unmarked';
+        if (showTextFlags) {
+            flag = 'Correct (Not Marked By You)';
+            compactBadge = '✓';
+        }
+    } else if (isChosen) {
+        statusCls = 'wrong';
+        if (showTextFlags) {
+            flag = 'Incorrect (Marked By You)';
+            compactBadge = '✕';
+        }
+    }
+
+    return { isChosen, isCorrect, isPartial, statusCls, flag, compactBadge };
+}
+
 function buildOptionList(q, idx, { selected = [], revealed = false, isMulti = false, handler = 'selectMCQ', containerId, readOnly = false }) {
     let options = getActiveOptions(q);
     if (options.length === 0 && q.type === 'image_mcq') options = ['', '', '', ''];
 
     const optImages = getActiveOptionImages(q);
     const is2x2 = shouldUseTwoByTwoGrid(q);
+    const showTextFlags = typeof currentMode !== 'undefined' && currentMode === 'test';
     const getBadgeInfo = (rawOpt, i) => {
         if (typeof parseOptionBadge === 'function') return parseOptionBadge(rawOpt, i, options);
         const s = rawOpt ? String(rawOpt).trim() : '';
         return { isBlank: !s || OPTION_KEY_PATTERN.test(s), badge: OPTION_LETTERS[i] || String(i + 1) };
     };
+    const getRowState = (i) => {
+        const isChosen = selected.includes(i);
+        let stateCls = isChosen ? ' selected' : '';
+        let flag = '';
+        if (revealed) {
+            const info = getOptionRevealInfo(q, i, selected, showTextFlags);
+            if (info.statusCls) stateCls += ` ${info.statusCls}`;
+            if (info.isPartial) stateCls += ' partial';
+            flag = info.flag;
+        }
+        return { stateCls, flag };
+    };
 
     if (is2x2) {
         const rows = options.map((opt, i) => {
-            const isChosen = selected.includes(i);
-            let stateCls = '';
-            let flag = '';
-
-            if (isChosen) stateCls += ' selected';
-            if (revealed) {
-                const isCorrect = isCorrectOption(q, i);
-                if (isCorrect && isChosen) {
-                    stateCls += ' correct';
-                    flag = 'Correct (Marked By You)';
-                } else if (isCorrect) {
-                    stateCls += ' correct';
-                    flag = 'Correct (Not Marked By You)';
-                } else if (isChosen) {
-                    stateCls += ' wrong';
-                    flag = 'Incorrect (Marked By You)';
-                }
-                if (isMulti && isChosen && isCorrect && !allCorrectSelected(q, selected)) {
-                    stateCls += ' partial';
-                }
-            }
-
+            const { stateCls, flag } = getRowState(i);
             const { isBlank, badge: displayBadge } = getBadgeInfo(opt, i);
             const label = isBlank ? '' : renderSmartOptionText(q, opt);
 
@@ -1382,28 +1411,7 @@ function buildOptionList(q, idx, { selected = [], revealed = false, isMulti = fa
     }
 
     const rows = options.map((opt, i) => {
-        const isChosen = selected.includes(i);
-        let stateCls = '';
-        let flag = '';
-
-        if (isChosen) stateCls += ' selected';
-        if (revealed) {
-            const isCorrect = isCorrectOption(q, i);
-            if (isCorrect && isChosen) {
-                stateCls += ' correct';
-                flag = 'Correct (Marked By You)';
-            } else if (isCorrect) {
-                stateCls += ' correct';
-                flag = 'Correct (Not Marked By You)';
-            } else if (isChosen) {
-                stateCls += ' wrong';
-                flag = 'Incorrect (Marked By You)';
-            }
-            if (isMulti && isChosen && isCorrect && !allCorrectSelected(q, selected)) {
-                stateCls += ' partial';
-            }
-        }
-
+        const { stateCls, flag } = getRowState(i);
         const { isBlank, badge: key } = getBadgeInfo(opt, i);
         const rawOptImg = optImages && optImages[i];
         const cachedOptSrc = rawOptImg && typeof offlineStorage !== 'undefined' && typeof offlineStorage.getCachedOfflineImageUrlSync === 'function'

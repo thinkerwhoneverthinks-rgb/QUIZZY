@@ -636,6 +636,16 @@
             color: #fff;
         }
         .mcq-option.correct .mcq-flag { color: var(--st-green); }
+        .mcq-option.correct-unmarked {
+            border-color: var(--st-green-unmarked);
+            background: var(--st-green-unmarked-bg);
+            color: var(--text-primary);
+        }
+        .mcq-option.correct-unmarked .mcq-letter {
+            background: var(--st-green-unmarked-letter-bg);
+            border-color: var(--st-green-unmarked);
+            color: var(--st-green-unmarked-letter-text);
+        }
         .mcq-option.wrong {
             border-color: var(--st-red);
             background: var(--st-red-bg);
@@ -3696,6 +3706,20 @@
 
 }
 
+.mcq-compact-block.correct-unmarked {
+
+    border-color: var(--st-green-unmarked) !important;
+
+    background: var(--st-green-unmarked-bg) !important;
+
+}
+
+.mcq-compact-block.correct-unmarked .mcq-compact-key {
+
+    color: var(--st-green-unmarked-letter-text);
+
+}
+
 .mcq-compact-block.wrong .mcq-compact-key {
 
     color: var(--st-red);
@@ -3925,6 +3949,18 @@
     line-height: 1.15 !important;
     text-transform: uppercase !important;
     margin-top: 0.15rem !important;
+}
+
+.mcq-options.mcq-options-grid-2x2 .mcq-option.mcq-option-2x2.correct-unmarked {
+    border-color: var(--st-green-unmarked, #4d9b6a) !important;
+    background: var(--st-green-unmarked-bg, rgba(77, 155, 106, 0.09)) !important;
+    color: var(--text-primary) !important;
+}
+
+.mcq-options.mcq-options-grid-2x2 .mcq-option.mcq-option-2x2.correct-unmarked .mcq-letter {
+    background: var(--st-green-unmarked-letter-bg, rgba(77, 155, 106, 0.18)) !important;
+    border-color: var(--st-green-unmarked, #4d9b6a) !important;
+    color: var(--st-green-unmarked-letter-text, #86efac) !important;
 }
 
 .mcq-options.mcq-options-grid-2x2 .mcq-option.mcq-option-2x2.wrong {
