@@ -40,7 +40,24 @@ async function checkResumeActiveExercise() {
         if (Array.isArray(sess.selectedTopics)) selectedTopics = sess.selectedTopics;
         if (sess.topicQuestionCounts) topicQuestionCounts = sess.topicQuestionCounts;
 
-        const targetIndex = typeof sess.qIndex === 'number' ? sess.qIndex : 0;
+        // Rebuild exact topic subset & ordering before jumping to targetIndex
+        if (Array.isArray(selectedTopics) && selectedTopics.length > 0 && Array.isArray(topics) && topics.length > 0) {
+            const rebuilt = [];
+            selectedTopics.slice().sort((a, b) => a - b).forEach(tIdx => {
+                if (topics[tIdx] && Array.isArray(topics[tIdx].questions)) {
+                    topics[tIdx].questions.forEach(q => {
+                        rebuilt.push({ ...q, topicName: topics[tIdx].topic });
+                    });
+                }
+            });
+            if (rebuilt.length > 0) questions = rebuilt;
+        }
+        if (sess.practiceOrder === 'serial' && Array.isArray(questions) && questions.some(q => typeof q.originalNumber === 'number' || typeof q.originalOrder === 'number')) {
+            questions.sort((a, b) => (a.originalOrder || a.originalNumber || 0) - (b.originalOrder || b.originalNumber || 0));
+        }
+
+        const maxIdx = Math.max(0, (Array.isArray(questions) ? questions.length : 1) - 1);
+        const targetIndex = typeof sess.qIndex === 'number' ? Math.min(Math.max(0, sess.qIndex), maxIdx) : 0;
         if (sess.screenId === 'screenFullQuiz' || sess.mode === 'fullquiz') {
             currentQIndex = targetIndex;
             showFullQuiz();
@@ -70,9 +87,34 @@ async function checkResumeActiveExercise() {
     }
 }
 
+function _resolveQcFolderTrailByNames(root, names) {
+    if (!root || !Array.isArray(names) || names.length === 0) return [];
+    const trail = [];
+    let cur = root;
+    for (const n of names) {
+        const next = (cur.subsections || []).find(s => s && (s.name === n || s.displayName === n));
+        if (!next) break;
+        trail.push(next);
+        cur = next;
+    }
+    return trail;
+}
+
 async function initNavigation() {
+    const hadBrowseFlag = Boolean(location.search && (location.search.includes('browse=1') || location.search.includes('fresh=1')));
+    if (hadBrowseFlag) {
+        try { localStorage.removeItem('quizzy-active-exercise'); } catch (e) {}
+        try { localStorage.removeItem('quizzy-qc-last-dir'); } catch (e) {}
+    }
+
     if (await checkResumeActiveExercise()) {
         return;
+    }
+
+    if (hadBrowseFlag) {
+        try {
+            history.replaceState(history.state, '', location.pathname + (location.hash || ''));
+        } catch (e) {}
     }
 
     // Launch bookmark practice immediately without blocking on manifest.json
@@ -115,7 +157,18 @@ async function initNavigation() {
         const response = await fetch('data/manifest.json');
         manifestRoot = await response.json();
         currentDirectory = [];
-        renderTree(manifestRoot);
+        if (!hadBrowseFlag && !location.hash && !sessionStorage.getItem('studycafe-goto') && !sessionStorage.getItem('studycafe-bookmark-practice')) {
+            try {
+                const savedNames = JSON.parse(localStorage.getItem('quizzy-qc-last-dir') || '[]');
+                if (Array.isArray(savedNames) && savedNames.length > 0) {
+                    currentDirectory = _resolveQcFolderTrailByNames(manifestRoot, savedNames);
+                    if (currentDirectory.length > 0 && typeof pushQuizHistory === 'function') {
+                        pushQuizHistory({ cafe: 'question', screen: 'screenSubjects', dirLength: currentDirectory.length }, true);
+                    }
+                }
+            } catch (e) {}
+        }
+        renderTree(currentDirectory.length ? currentDirectory[currentDirectory.length - 1] : manifestRoot);
     } catch (e) {
         console.error("Failed to load manifest", e);
         document.getElementById('subjectGrid').innerHTML = 
@@ -216,6 +269,9 @@ function checkGotoBookmarkPractice() {
 
 // ==================== TREE RENDERING ====================
 function renderTree(node) {
+    try {
+        localStorage.setItem('quizzy-qc-last-dir', JSON.stringify((currentDirectory || []).map(d => d.name)));
+    } catch (e) {}
     const container = document.getElementById('subjectGrid');
     container.innerHTML = ''; 
 

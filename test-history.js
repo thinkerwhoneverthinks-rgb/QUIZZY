@@ -249,11 +249,24 @@ function saveInProgressTest() {
             remainingSec: TS.remainingSec,
             currentIndex: TS.currentIndex,
             answers: packAnswers(),
+            autoResume: true,
             savedAt: Date.now()
         }));
     } catch (e) {
         console.warn('Could not save test progress:', e);
     }
+}
+
+function pauseInProgressTestAutoResume() {
+    try {
+        const raw = localStorage.getItem(TEST_INPROGRESS_KEY);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        if (data && data.autoResume !== false) {
+            data.autoResume = false;
+            localStorage.setItem(TEST_INPROGRESS_KEY, JSON.stringify(data));
+        }
+    } catch (e) {}
 }
 
 function getInProgressTest() {

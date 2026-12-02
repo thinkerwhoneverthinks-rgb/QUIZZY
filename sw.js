@@ -1,44 +1,66 @@
 // ==================== SERVICE WORKER ====================
 // Bump this on every deploy — same-origin files are served cache-first, so a
 // stale version here means returning visitors keep the old CSS/JS.
-const CACHE_VERSION = 'quizzy-v56';
+const CACHE_VERSION = 'quizzy-v57';
 const APP_SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const CDN_CACHE = `${CACHE_VERSION}-cdn`;
 
-function getOfflineImageFromDB(url) {
-    return new Promise((resolve) => {
-        try {
-            const req = indexedDB.open('QuizzyOfflineDB', 2);
-            req.onerror = () => resolve(null);
-            req.onupgradeneeded = () => resolve(null);
-            req.onsuccess = (ev) => {
-                const db = ev.target.result;
-                if (!db.objectStoreNames.contains('images')) {
-                    db.close();
-                    resolve(null);
-                    return;
-                }
-                try {
-                    const tx = db.transaction('images', 'readonly');
-                    const getReq = tx.objectStore('images').get(url);
-                    getReq.onsuccess = () => {
-                        const rec = getReq.result;
-                        resolve(rec && rec.blob ? rec.blob : null);
-                    };
-                    getReq.onerror = () => resolve(null);
-                } catch (err) {
-                    resolve(null);
-                }
-            };
-        } catch (e) {
-            resolve(null);
+async function getOfflineImageFromDB(url) {
+    try {
+        if (typeof indexedDB === 'undefined') return null;
+        // Never create a schema-less QuizzyOfflineDB from the Service Worker before
+        // quiz-offline.js initializes its object stores.
+        if (typeof indexedDB.databases === 'function') {
+            const dbs = await indexedDB.databases();
+            if (!dbs || !dbs.some(d => d && d.name === 'QuizzyOfflineDB')) {
+                return null;
+            }
         }
-    });
+        return await new Promise((resolve) => {
+            try {
+                const req = indexedDB.open('QuizzyOfflineDB');
+                req.onerror = () => resolve(null);
+                req.onblocked = () => resolve(null);
+                req.onupgradeneeded = (ev) => {
+                    try { ev.target.transaction.abort(); } catch (e) {}
+                    resolve(null);
+                };
+                req.onsuccess = (ev) => {
+                    const db = ev.target.result;
+                    if (!db.objectStoreNames.contains('images')) {
+                        try { db.close(); } catch (e) {}
+                        resolve(null);
+                        return;
+                    }
+                    try {
+                        const tx = db.transaction('images', 'readonly');
+                        const getReq = tx.objectStore('images').get(url);
+                        getReq.onsuccess = () => {
+                            const rec = getReq.result;
+                            resolve(rec && rec.blob ? rec.blob : null);
+                        };
+                        getReq.onerror = () => resolve(null);
+                        tx.oncomplete = () => { try { db.close(); } catch (e) {} };
+                        tx.onerror = () => { try { db.close(); } catch (e) {} };
+                        tx.onabort = () => { try { db.close(); } catch (e) {} };
+                    } catch (err) {
+                        try { db.close(); } catch (e) {}
+                        resolve(null);
+                    }
+                };
+            } catch (e) {
+                resolve(null);
+            }
+        });
+    } catch (e) {
+        return null;
+    }
 }
 
 const APP_SHELL_FILES = [
     './',
     './index.html',
+    './manifest.json',
     './question-cafe.html',
     './question-cafe/',
     './question-cafe/index.html',
@@ -144,12 +166,46 @@ self.addEventListener('install', (e) => {
     );
 });
 
+async function forceRefreshAppShellCache() {
+    const cache = await caches.open(APP_SHELL_CACHE);
+    const extraDataUrls = [];
+    try {
+        const existingReqs = await cache.keys();
+        existingReqs.forEach(req => {
+            try {
+                const u = new URL(req.url);
+                if (u.origin === self.location.origin && u.pathname.includes('/data/') && u.pathname.endsWith('.json')) {
+                    extraDataUrls.push(req.url);
+                }
+            } catch (err) {}
+        });
+    } catch (err) {}
+
+    const targets = Array.from(new Set([...APP_SHELL_FILES, ...extraDataUrls]));
+    let updatedCount = 0;
+    const results = await Promise.allSettled(targets.map(async (url) => {
+        const req = new Request(url, { cache: 'reload' });
+        const resp = await fetch(req);
+        if (resp && resp.ok && !resp.redirected) {
+            await cache.put(url, resp);
+            updatedCount++;
+        }
+    }));
+    return { ok: true, updatedCount, total: results.length, version: CACHE_VERSION };
+}
+
 self.addEventListener('message', (e) => {
     if (!e.data) return;
     if (e.data.type === 'SKIP_WAITING') {
         self.skipWaiting();
     } else if (e.data.type === 'GET_VERSION' && e.ports && e.ports[0]) {
         e.ports[0].postMessage({ version: CACHE_VERSION });
+    } else if (e.data.type === 'FORCE_REFRESH_SHELL') {
+        const port = e.ports && e.ports[0];
+        const task = forceRefreshAppShellCache()
+            .then(info => { if (port) port.postMessage(info); })
+            .catch(err => { if (port) port.postMessage({ ok: false, error: err && err.message ? err.message : 'Refresh failed' }); });
+        if (typeof e.waitUntil === 'function') e.waitUntil(task);
     }
 });
 

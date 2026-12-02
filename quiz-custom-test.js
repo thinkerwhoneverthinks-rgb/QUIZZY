@@ -105,7 +105,14 @@ async function ctOpenFile(fileIndex) {
     }
 
     try {
-        let raw = await offlineStorage.getQuizData(cleanFileName);
+        let raw = null;
+        try {
+            if (typeof offlineStorage !== 'undefined' && typeof offlineStorage.getQuizData === 'function') {
+                raw = await offlineStorage.getQuizData(cleanFileName);
+            }
+        } catch (idbErr) {
+            console.warn('Offline DB read skipped:', idbErr);
+        }
         if (!raw && navigator.onLine) {
             const fetchUrl = filePath.startsWith('data/') ? filePath : `data/${filePath}`;
             const resp = await fetch(fetchUrl);

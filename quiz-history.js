@@ -432,6 +432,7 @@ function clearStudyHistory() {
 
 // ==================== SCREEN ====================
 function showStudyHistory(tab) {
+    if (typeof clearActiveExercise === 'function') clearActiveExercise();
     if (tab === 'custom' || tab === 'study') activeHistoryTab = tab;
     document.querySelectorAll('.history-tab').forEach(btn => {
         btn.classList.toggle('active', btn.getAttribute('data-tab') === activeHistoryTab);

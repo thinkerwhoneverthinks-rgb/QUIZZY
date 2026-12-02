@@ -201,6 +201,7 @@ function switchQuizViewMode(mode) {
 }
 
 function showTestConfig() {
+    if (typeof clearActiveExercise === 'function') clearActiveExercise();
     selectedTopics = [];
     topicQuestionCounts = {};
     restoreAllQuestions();
@@ -239,6 +240,7 @@ function renderModeLangPicker() {
 }
 
 function showModeSelect() {
+    if (typeof clearActiveExercise === 'function') clearActiveExercise();
     if (!currentChapter) { showChapters(); return; }
     stopTestTimer();
     document.getElementById('modeSelectTitle').textContent = currentChapter.name;
@@ -258,6 +260,7 @@ function restoreAllQuestions() {
 }
 
 function showTopicSelect() {
+    if (typeof clearActiveExercise === 'function') clearActiveExercise();
     selectedTopics = []; // reset on fresh entry
     restoreAllQuestions();
     renderTopicSelect();
@@ -584,6 +587,7 @@ window.addEventListener('popstate', function (e) {
         try {
             switch (e.state.screen) {
                 case 'screenSubjects':
+                    if (typeof clearActiveExercise === 'function') clearActiveExercise();
                     if (typeof closeGrid === 'function') closeGrid();
                     if (typeof stopTestTimer === 'function') stopTestTimer();
                     const targetLen = typeof e.state.dirLength === 'number' ? e.state.dirLength : 0;

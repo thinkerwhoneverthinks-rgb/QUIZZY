@@ -72,10 +72,13 @@ async function initTestCafe() {
 
     if (typeof getInProgressTest === 'function') {
         const saved = getInProgressTest();
-        if (saved && saved.testKey && !saved.finished) {
+        if (saved && saved.testKey && !saved.finished && saved.autoResume !== false) {
             showTcScreen('scLoading');
             try {
                 await restoreInProgressSession(saved);
+                openRunner();
+                startTestTimerLoop(onTimerTick, handleTimeUp);
+                updateTimerDisplay(TS.remainingSec);
                 return;
             } catch (resErr) {
                 console.warn('Auto-resume failed:', resErr);
@@ -87,6 +90,20 @@ async function initTestCafe() {
     try {
         await loadTestManifest();
         testDirectory = [];
+        if (!location.hash) {
+            try {
+                const savedNames = JSON.parse(localStorage.getItem('quizzy-tc-last-dir') || '[]');
+                if (Array.isArray(savedNames) && savedNames.length > 0 && testManifestRoot) {
+                    let cur = testManifestRoot;
+                    for (const n of savedNames) {
+                        const next = (cur.subsections || []).find(s => s && (s.name === n || s.displayName === n));
+                        if (!next) break;
+                        testDirectory.push(next);
+                        cur = next;
+                    }
+                }
+            } catch (e) {}
+        }
         renderTestTree();
         renderResumeBanner();
         if (location.hash === '#custom-history') {
@@ -114,6 +131,9 @@ function currentTestNode() {
 }
 
 function renderTestTree() {
+    try {
+        localStorage.setItem('quizzy-tc-last-dir', JSON.stringify((testDirectory || []).map(d => d.name)));
+    } catch (e) {}
     const node = currentTestNode();
     const container = document.getElementById('testTree');
     if (!container || !node) return;
@@ -312,6 +332,8 @@ function goToTestLevel(i) {
 }
 
 function goTestHome() {
+    if (typeof pauseInProgressTestAutoResume === 'function') pauseInProgressTestAutoResume();
+    try { localStorage.removeItem('quizzy-tc-last-dir'); } catch (e) {}
     testDirectory = [];
     renderTestTree();
     renderResumeBanner();
@@ -1240,6 +1262,28 @@ const _fullyLoadedTcImageUrls = new Set();
 let _idleTcPreloadHandle = null;
 const _tcImageDimensionCache = new Map();
 
+try {
+    const savedDims = JSON.parse(sessionStorage.getItem('quizzy-img-dims') || '{}');
+    if (savedDims && typeof savedDims === 'object') {
+        Object.keys(savedDims).forEach(k => {
+            const d = savedDims[k];
+            if (d && d.w > 0 && d.h > 0) _tcImageDimensionCache.set(k, d);
+        });
+    }
+} catch (e) {}
+
+function _recordTcImageDimensions(url, w, h) {
+    if (!url || !w || !h) return;
+    _tcImageDimensionCache.set(url, { w, h });
+    try {
+        const stored = JSON.parse(sessionStorage.getItem('quizzy-img-dims') || '{}');
+        const keys = Object.keys(stored);
+        if (keys.length > 400) delete stored[keys[0]];
+        stored[url] = { w, h };
+        sessionStorage.setItem('quizzy-img-dims', JSON.stringify(stored));
+    } catch (e) {}
+}
+
 function _scanTcInlineImgs(html, out) {
     if (!html || typeof html !== 'string') return;
     const re = /<img[^>]+src\s*=\s*["']([^"']+)["'][^>]*>/gi;
@@ -1268,14 +1312,15 @@ function markTcImageLoaded(img, url) {
     if (url) _fullyLoadedTcImageUrls.add(url);
     if (img) {
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            _tcImageDimensionCache.set(keyUrl || url, { w: img.naturalWidth, h: img.naturalHeight });
+            _recordTcImageDimensions(keyUrl || url, img.naturalWidth, img.naturalHeight);
         }
         img.classList.add('loaded');
-        const wrap = img.closest('.q-image-wrap') || img.parentElement;
+        const wrap = img.closest('.q-image-wrap, .q-explain-img-wrap') || img.parentElement;
         if (wrap) {
             wrap.classList.remove('is-loading');
             wrap.style.aspectRatio = '';
             wrap.style.width = '';
+            wrap.style.maxWidth = '';
             wrap.style.minHeight = '';
             const shimmer = wrap.querySelector('.image-skeleton-shimmer');
             if (shimmer) shimmer.remove();
@@ -1284,22 +1329,35 @@ function markTcImageLoaded(img, url) {
 }
 window.markTcImageLoaded = markTcImageLoaded;
 
-function renderTcImageWrapHtml(url, altText) {
+function renderTcImageWrapHtml(url, altText, extraClass, dimHint, wrapClass, imgClass, loadMode) {
     const offlineSrc = (typeof offlineStorage !== 'undefined' && typeof offlineStorage.getCachedOfflineImageUrlSync === 'function')
         ? offlineStorage.getCachedOfflineImageUrlSync(url)
         : null;
     const initialSrc = offlineSrc || url;
     const isReady = Boolean(offlineSrc) || _fullyLoadedTcImageUrls.has(url);
     const loadingCls = isReady ? '' : ' is-loading';
-    const dim = _tcImageDimensionCache.get(url);
-    const wrapStyle = (!isReady && dim && dim.w > 0 && dim.h > 0)
-        ? ` style="aspect-ratio:${dim.w} / ${dim.h};width:min(${dim.w}px, 100%);max-height:42vh;min-height:0;"`
-        : '';
-    const dimAttrs = (dim && dim.w > 0 && dim.h > 0) ? ` width="${dim.w}" height="${dim.h}"` : '';
+    const cachedDim = _tcImageDimensionCache.get(url);
+    const w = (dimHint && dimHint.width > 0) ? dimHint.width : (cachedDim ? cachedDim.w : 0);
+    const h = (dimHint && dimHint.height > 0) ? dimHint.height : (cachedDim ? cachedDim.h : 0);
+    const explicitW = dimHint && dimHint.explicitWidth > 0 ? dimHint.explicitWidth : 0;
+
+    let wrapStyle = '';
+    if (!isReady && w > 0 && h > 0) {
+        const cap = wrapClass === 'q-explain-img-wrap' ? '60vh' : '42vh';
+        wrapStyle = ` style="aspect-ratio:${w} / ${h};width:min(${w}px, 100%);max-height:${cap};min-height:0;"`;
+    }
+    const imgStyle = explicitW ? ` style="width:${explicitW}px;max-width:100%;height:auto;"` : '';
+    const dimAttrs = (w > 0 && h > 0) ? ` width="${w}" height="${h}"` : '';
     const shimmerHtml = isReady ? '' : `<div class="image-skeleton-shimmer"><span class="image-skeleton-icon">🖼️</span><span>Loading diagram...</span></div>`;
-    return `<div class="q-image-wrap${loadingCls}"${wrapStyle}>${shimmerHtml}<img class="q-image${isReady ? ' loaded' : ''}" src="${tcAttr(initialSrc)}" data-original-url="${tcAttr(url)}" alt="${tcAttr(altText || 'Question diagram')}"${dimAttrs} loading="eager" fetchpriority="high" decoding="async" onload="markTcImageLoaded(this, '${tcAttr(url)}')" onclick="openImageZoom(this.src)" onerror="handleTcOfflineImage(this, '${tcAttr(url)}')"></div>`;
+    const baseWrapCls = wrapClass || 'q-image-wrap';
+    const baseImgCls = imgClass || 'q-image';
+    const loadingAttr = loadMode || 'eager';
+    return `<div class="${baseWrapCls}${loadingCls}${extraClass ? ' ' + extraClass : ''}"${wrapStyle}>${shimmerHtml}<img class="${baseImgCls}${isReady ? ' loaded' : ''}" src="${tcAttr(initialSrc)}" data-original-url="${tcAttr(url)}" alt="${tcAttr(altText || 'Question diagram')}"${dimAttrs}${imgStyle} loading="${loadingAttr}" fetchpriority="high" decoding="async" onload="markTcImageLoaded(this, '${tcAttr(url)}')" onclick="openImageZoom(this.src)" onerror="handleTcOfflineImage(this, '${tcAttr(url)}')"></div>`;
 }
 window.renderTcImageWrapHtml = renderTcImageWrapHtml;
+if (typeof window.renderQuestionImageWrapHtml !== 'function') {
+    window.renderQuestionImageWrapHtml = renderTcImageWrapHtml;
+}
 
 function preloadSingleTcImageUrl(url) {
     if (!url || _preloadedTcImageUrls.has(url)) return;
@@ -1307,7 +1365,7 @@ function preloadSingleTcImageUrl(url) {
     const onDone = (imgEl) => {
         _fullyLoadedTcImageUrls.add(url);
         if (imgEl && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
-            _tcImageDimensionCache.set(url, { w: imgEl.naturalWidth, h: imgEl.naturalHeight });
+            _recordTcImageDimensions(url, imgEl.naturalWidth, imgEl.naturalHeight);
         }
     };
     if (typeof offlineStorage !== 'undefined' && typeof offlineStorage.resolveOfflineImageUrl === 'function') {
@@ -1497,7 +1555,7 @@ function createTcQuestionCardElement(index) {
     card.dataset.tcIndex = String(index);
     card.innerHTML = buildTcQuestionCardHtml(index);
 
-    card.querySelectorAll('.q-image-wrap img').forEach(img => {
+    card.querySelectorAll('.q-image-wrap img, .q-explain-img-wrap img').forEach(img => {
         if (img.complete && img.naturalHeight !== 0) {
             markTcImageLoaded(img, img.getAttribute('data-original-url') || img.getAttribute('src'));
         }
@@ -1569,7 +1627,7 @@ function renderQuestion() {
         if (targetCard) main.appendChild(targetCard);
     } else {
         targetCard.style.display = '';
-        targetCard.querySelectorAll('.q-image-wrap img').forEach(img => {
+        targetCard.querySelectorAll('.q-image-wrap img, .q-explain-img-wrap img').forEach(img => {
             if (img.complete && img.naturalHeight !== 0) {
                 markTcImageLoaded(img, img.getAttribute('data-original-url') || img.getAttribute('src'));
             }
@@ -1815,12 +1873,7 @@ function renderSolutionBlock(q) {
             ${hasExp ? `<div class="q-explain-text" style="line-height:1.7;margin-bottom:0.75rem;">${tcRenderText(q.explanation)}</div>` : ''}
             ${expImages.length > 0 ? `
                 <div class="q-explain-images">
-                    ${expImages.map((img, idx) => {
-                        const cachedExp = (typeof offlineStorage !== 'undefined' && typeof offlineStorage.getCachedOfflineImageUrlSync === 'function')
-                            ? offlineStorage.getCachedOfflineImageUrlSync(img)
-                            : null;
-                        return `<div class="q-explain-img-wrap"><img class="q-explain-img" src="${tcAttr(cachedExp || img)}" data-original-url="${tcAttr(img)}" alt="Explanation diagram ${idx + 1}" loading="lazy" onclick="openImageZoom(this.src)" onerror="handleTcOfflineImage(this, '${tcAttr(img)}')"></div>`;
-                    }).join('')}
+                    ${expImages.map((img, idx) => renderTcImageWrapHtml(img, `Explanation diagram ${idx + 1}`, '', null, 'q-explain-img-wrap', 'q-explain-img', 'eager')).join('')}
                 </div>
             ` : ''}
             ${hasVideo && typeof renderVideoFacade === 'function' ? renderVideoFacade(q.video, 'tc-' + (q.id || Math.random()), q.question) : ''}
@@ -2504,9 +2557,13 @@ window.addEventListener('popstate', function (e) {
 // Offline Image Fallback for Test Cafe
 function handleTcOfflineImage(imgEl, originalUrl) {
     if (!imgEl || !originalUrl) return;
-    const wrap = imgEl.closest('.q-image-wrap') || imgEl.parentElement;
+    const wrap = imgEl.closest('.q-image-wrap, .q-explain-img-wrap') || imgEl.parentElement;
     if (wrap) {
         wrap.classList.remove('is-loading');
+        wrap.style.aspectRatio = '';
+        wrap.style.width = '';
+        wrap.style.maxWidth = '';
+        wrap.style.minHeight = '';
         const shimmer = wrap.querySelector('.image-skeleton-shimmer');
         if (shimmer) shimmer.remove();
     }

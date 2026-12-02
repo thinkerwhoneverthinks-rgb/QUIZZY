@@ -542,11 +542,14 @@
                 }).join('')}</div>`;
             } catch (err) {
                 console.error('Failed to load offline downloads:', err);
+                const reason = err && err.message ? err.message : '';
+                const isPrivate = /security|access|denied|unavailable|private/i.test(reason);
                 container.innerHTML = `
                     <div class="dl-empty">
                         <div class="dl-empty-ico">⚠️</div>
                         <h3>Could Not Load Downloads</h3>
-                        <p>Offline storage could not be read on this browser.</p>
+                        <p>${isPrivate ? 'Offline storage is blocked in Private/Incognito mode on this browser. Open Quizzy in a regular window to save and view offline downloads.' : 'Offline storage could not be read on this browser.'}</p>
+                        ${!isPrivate ? `<button type="button" class="btn btn-primary" onclick="renderDownloadsPage()">🔄 Retry</button>` : ''}
                     </div>
                 `;
             }

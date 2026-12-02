@@ -1,6 +1,7 @@
 // ==================== OFFLINE STORAGE (IndexedDB) ====================
 const QUIZZY_DB = 'QuizzyOfflineDB';
-const QUIZZY_DB_VER = 2;
+const QUIZZY_DB_VER = 3;
+const QUIZZY_REQUIRED_STORES = ['quizData', 'images', 'metadata', 'customTests', 'testResults'];
 
 const MATHJAX_OFFLINE_URLS = [
     'https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js',
@@ -22,38 +23,77 @@ const MATHJAX_OFFLINE_URLS = [
 class QuizOfflineStorage {
     constructor() {
         this.db = null;
+        this._openPromise = null;
         this._blobUrlCache = new Map();
         this._pendingBlobResolves = new Map();
     }
 
-    async open() {
-        if (this.db) return this.db;
+    _ensureStores(db) {
+        if (!db.objectStoreNames.contains('quizData')) {
+            db.createObjectStore('quizData', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('images')) {
+            db.createObjectStore('images', { keyPath: 'url' });
+        }
+        if (!db.objectStoreNames.contains('metadata')) {
+            db.createObjectStore('metadata', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('customTests')) {
+            db.createObjectStore('customTests', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('testResults')) {
+            db.createObjectStore('testResults', { keyPath: 'id' });
+        }
+    }
+
+    _hasAllStores(db) {
+        return db && QUIZZY_REQUIRED_STORES.every(s => db.objectStoreNames.contains(s));
+    }
+
+    _openAtVersion(version) {
         return new Promise((resolve, reject) => {
-            const req = indexedDB.open(QUIZZY_DB, QUIZZY_DB_VER);
+            if (typeof indexedDB === 'undefined') {
+                reject(new Error('IndexedDB is unavailable on this browser.'));
+                return;
+            }
+            const req = version ? indexedDB.open(QUIZZY_DB, version) : indexedDB.open(QUIZZY_DB);
             req.onupgradeneeded = (e) => {
-                const db = e.target.result;
-                if (!db.objectStoreNames.contains('quizData')) {
-                    db.createObjectStore('quizData', { keyPath: 'id' });
-                }
-                if (!db.objectStoreNames.contains('images')) {
-                    db.createObjectStore('images', { keyPath: 'url' });
-                }
-                if (!db.objectStoreNames.contains('metadata')) {
-                    db.createObjectStore('metadata', { keyPath: 'id' });
-                }
-                if (!db.objectStoreNames.contains('customTests')) {
-                    db.createObjectStore('customTests', { keyPath: 'id' });
-                }
-                if (!db.objectStoreNames.contains('testResults')) {
-                    db.createObjectStore('testResults', { keyPath: 'id' });
-                }
+                this._ensureStores(e.target.result);
             };
             req.onsuccess = (e) => {
-                this.db = e.target.result;
-                resolve(this.db);
+                const db = e.target.result;
+                db.onversionchange = () => {
+                    try { db.close(); } catch (err) {}
+                    if (this.db === db) this.db = null;
+                    this._openPromise = null;
+                };
+                resolve(db);
             };
-            req.onerror = (e) => reject(e.target.error);
+            req.onblocked = () => reject(new Error('Offline database upgrade was blocked by another open tab.'));
+            req.onerror = (e) => reject(e.target.error || new Error('Failed to open offline database.'));
         });
+    }
+
+    async open() {
+        if (this.db && this._hasAllStores(this.db)) return this.db;
+        if (this._openPromise) return this._openPromise;
+
+        this._openPromise = (async () => {
+            let db = await this._openAtVersion(QUIZZY_DB_VER);
+            if (!this._hasAllStores(db)) {
+                const nextVer = Math.max(QUIZZY_DB_VER + 1, (db.version || QUIZZY_DB_VER) + 1);
+                try { db.close(); } catch (err) {}
+                db = await this._openAtVersion(nextVer);
+            }
+            this.db = db;
+            return db;
+        })();
+
+        try {
+            return await this._openPromise;
+        } finally {
+            this._openPromise = null;
+        }
     }
 
     // ==================== QUIZ DATA ====================
@@ -126,7 +166,7 @@ class QuizOfflineStorage {
         if (!('caches' in window)) return null;
         try {
             const keys = await caches.keys();
-            const cdnKey = keys.find(k => k.endsWith('-cdn')) || 'quizzy-v55-cdn';
+            const cdnKey = keys.find(k => k.endsWith('-cdn')) || 'quizzy-v57-cdn';
             return await caches.open(cdnKey);
         } catch (e) {
             return null;
@@ -143,7 +183,7 @@ class QuizOfflineStorage {
         if ('caches' in window) {
             try {
                 const keys = await caches.keys();
-                const cdnKey = keys.find(k => k.endsWith('-cdn')) || 'quizzy-v55-cdn';
+                const cdnKey = keys.find(k => k.endsWith('-cdn')) || 'quizzy-v57-cdn';
                 const cache = await caches.open(cdnKey);
                 const match = await cache.match(url, { ignoreSearch: true });
                 if (match && match.type !== 'opaque') return true;
@@ -686,7 +726,7 @@ class QuizOfflineStorage {
             const keys = await caches.keys();
             for (const key of keys) {
                 if (!key.endsWith('-cdn')) continue;
-                if (key !== 'quizzy-v55-cdn') {
+                if (key !== 'quizzy-v57-cdn') {
                     await caches.delete(key);
                     purged++;
                     continue;

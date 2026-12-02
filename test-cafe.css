@@ -1177,9 +1177,9 @@ body.tc-running { overflow-x: hidden; }
 }
 
 /* Tier 2: Inline formula snippets (no explicit width/height in author style) */
-.q-text img:not([style*="width"]):not([style*="height"]),
-.opt-text img:not([style*="width"]):not([style*="height"]),
-.q-explain img:not([style*="width"]):not([style*="height"]),
+.q-text img:not([style*="width"]):not([style*="height"]):not(.q-image):not(.opt-image),
+.opt-text img:not([style*="width"]):not([style*="height"]):not(.opt-image),
+.q-explain-text img:not([style*="width"]):not([style*="height"]):not(.q-image):not(.q-explain-img),
 .q-inline-img {
     display: inline-block;
     vertical-align: -0.32em;
@@ -1207,7 +1207,8 @@ body.tc-running { overflow-x: hidden; }
     border-radius: var(--radius-md, 12px);
     transition: min-height 0.2s ease;
 }
-.q-image-wrap.is-loading {
+.q-image-wrap.is-loading,
+.q-explain-img-wrap.is-loading {
     min-height: clamp(140px, 26vh, 210px);
     margin: 0.4rem auto 1.25rem;
     background: var(--bg-secondary, rgba(255, 255, 255, 0.03)) !important;
@@ -1215,11 +1216,13 @@ body.tc-running { overflow-x: hidden; }
     box-sizing: border-box;
     overflow: hidden;
 }
-.q-image-wrap .image-skeleton-shimmer {
+.q-image-wrap .image-skeleton-shimmer,
+.q-explain-img-wrap .image-skeleton-shimmer {
     display: none;
     opacity: 1;
 }
-.q-image-wrap.is-loading .image-skeleton-shimmer {
+.q-image-wrap.is-loading .image-skeleton-shimmer,
+.q-explain-img-wrap.is-loading .image-skeleton-shimmer {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1272,10 +1275,12 @@ body.tc-running { overflow-x: hidden; }
     border-radius: var(--radius-md);
     transition: opacity 0.15s ease;
 }
-.q-image-wrap.is-loading .q-image {
+.q-image-wrap.is-loading .q-image,
+.q-explain-img-wrap.is-loading .q-explain-img {
     opacity: 0;
 }
-.q-image.loaded {
+.q-image.loaded,
+.q-explain-img.loaded {
     opacity: 1;
 }
 
@@ -1285,6 +1290,8 @@ body.tc-running { overflow-x: hidden; }
 .q-images-container img,
 .q-text img,
 .opt-text img,
+.q-explain-img,
+.q-explain-text img,
 .q-sol-body img,
 .q-sol-text img {
     max-width: 100% !important;
@@ -1301,6 +1308,8 @@ body.tc-running { overflow-x: hidden; }
 [data-theme="light"] .q-images-container img,
 [data-theme="light"] .q-text img,
 [data-theme="light"] .opt-text img,
+[data-theme="light"] .q-explain-img,
+[data-theme="light"] .q-explain-text img,
 [data-theme="light"] .q-sol-body img,
 [data-theme="light"] .q-sol-text img {
     filter: none;
@@ -2476,12 +2485,23 @@ body.tc-running { overflow-x: hidden; }
     border-radius: var(--radius-sm);
     border: 1px solid var(--border);
     text-align: center;
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    overflow: hidden;
+    transition: min-height 0.2s ease;
 }
 .q-explain-img {
     max-width: 100%;
-    max-height: 320px;
+    max-height: 60vh;
+    width: auto;
+    height: auto;
     object-fit: contain;
+    display: block;
+    margin: 0 auto;
     border-radius: 4px;
+    transition: opacity 0.15s ease;
 }
 
 /* ===== HIERARCHICAL CUSTOM BUILDER ===== */

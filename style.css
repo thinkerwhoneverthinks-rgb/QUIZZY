@@ -1177,6 +1177,14 @@ mjx-container[jax="CHTML"][display="true"]::-webkit-scrollbar {
 .menu-fullscreen-btn + .menu-close {
     margin-left: 0;
 }
+@media (display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui), (display-mode: window-controls-overlay) {
+    .menu-fullscreen-btn {
+        display: none !important;
+    }
+    .menu-fullscreen-btn + .menu-close {
+        margin-left: auto;
+    }
+}
 .quizzy-fv-frame {
     position: fixed;
     inset: 0;

@@ -134,6 +134,7 @@ function startTestMode() {
         renderQuestionGrid();
     }
     startTestTimer();
+    if (typeof saveActiveExercise === 'function') saveActiveExercise();
 }
 
 function shuffleArray(array) {

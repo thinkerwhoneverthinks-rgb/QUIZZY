@@ -6,6 +6,117 @@
    ============================================================ */
 
 var QUIZZY_THEME_KEY = 'studycafe-theme';
+var QUIZZY_LAST_ROUTE_KEY = 'quizzy-last-route';
+var QUIZZY_SESSION_ALIVE_KEY = 'quizzy_session_alive';
+
+var QUIZZY_RESTORABLE_ROUTES = {
+    '': true,
+    'question-cafe/': true,
+    'test-cafe/': true,
+    'notes-cafe/': true,
+    'downloads/': true,
+    'bookmarks/': true,
+    'test-bookmarks/': true
+};
+
+function isQuizzyPwaMode() {
+    try {
+        if (window.matchMedia && (
+            window.matchMedia('(display-mode: standalone)').matches ||
+            window.matchMedia('(display-mode: fullscreen)').matches ||
+            window.matchMedia('(display-mode: minimal-ui)').matches ||
+            window.matchMedia('(display-mode: window-controls-overlay)').matches
+        )) {
+            return true;
+        }
+        if (typeof navigator !== 'undefined' && navigator.standalone === true) {
+            return true;
+        }
+        if (typeof document !== 'undefined' && document.referrer &&
+            document.referrer.indexOf('android-app://') === 0) {
+            return true;
+        }
+    } catch (e) {}
+    return false;
+}
+window.isQuizzyPwaMode = isQuizzyPwaMode;
+
+function _getQuizzyBaseRootUrl() {
+    try {
+        var base = (typeof document !== 'undefined' && document.baseURI) ? document.baseURI : window.location.href;
+        return new URL('./', base);
+    } catch (e) {
+        return null;
+    }
+}
+
+function _normalizeQuizzyRouteFromUrl(urlStr) {
+    try {
+        var rootUrl = _getQuizzyBaseRootUrl();
+        if (!rootUrl) return null;
+        var target = new URL(urlStr || window.location.href, rootUrl.href);
+        if (target.origin !== rootUrl.origin) return null;
+        var rootPath = rootUrl.pathname || '/';
+        if (!rootPath.endsWith('/')) rootPath += '/';
+        var p = target.pathname || '/';
+        if (p.indexOf(rootPath) !== 0) return null;
+        var rel = p.slice(rootPath.length);
+        rel = rel.replace(/^index\.html$/i, '')
+                 .replace(/\/index\.html$/i, '/')
+                 .replace(/\.html$/i, '/');
+        if (rel === 'index/') rel = '';
+        if (rel && !rel.endsWith('/')) rel += '/';
+        return rel;
+    } catch (e) {
+        return null;
+    }
+}
+
+function saveQuizzyLastRoute() {
+    try {
+        var route = _normalizeQuizzyRouteFromUrl(window.location.href);
+        if (route === null || !QUIZZY_RESTORABLE_ROUTES[route]) return;
+        localStorage.setItem(QUIZZY_LAST_ROUTE_KEY, JSON.stringify({
+            route: route,
+            ts: Date.now()
+        }));
+    } catch (e) {}
+}
+
+function markLeavingActiveSession(targetHref) {
+    try {
+        var curRoute = _normalizeQuizzyRouteFromUrl(window.location.href);
+        var nextRoute = targetHref ? _normalizeQuizzyRouteFromUrl(targetHref) : null;
+        if (nextRoute === null) return;
+
+        // If leaving Question Cafe for another page OR clicking Question Cafe explicitly
+        // from the menu/home CTA, clear active exercise auto-resume so it won't hijack later.
+        if (curRoute === 'question-cafe/' && nextRoute !== 'question-cafe/') {
+            localStorage.removeItem('quizzy-active-exercise');
+        }
+        if (nextRoute === 'question-cafe/' && (!curRoute || curRoute !== 'question-cafe/' || (targetHref && targetHref.indexOf('#') === -1))) {
+            localStorage.removeItem('quizzy-active-exercise');
+            localStorage.removeItem('quizzy-qc-last-dir');
+        }
+
+        // If leaving Test Cafe runner (or navigating to Test Cafe root explicitly),
+        // park the unfinished test in the Resume banner instead of force-resuming it.
+        if (nextRoute !== 'test-cafe/' || curRoute !== 'test-cafe/' || (targetHref && targetHref.indexOf('#') === -1)) {
+            var rawTest = localStorage.getItem('quizzy-test-inprogress');
+            if (rawTest) {
+                var parsed = JSON.parse(rawTest);
+                if (parsed && parsed.autoResume !== false) {
+                    parsed.autoResume = false;
+                    localStorage.setItem('quizzy-test-inprogress', JSON.stringify(parsed));
+                }
+            }
+            if (nextRoute === 'test-cafe/' && curRoute !== 'test-cafe/') {
+                localStorage.removeItem('quizzy-tc-last-dir');
+            }
+        }
+    } catch (e) {}
+}
+window.markLeavingActiveSession = markLeavingActiveSession;
 
 /* ---- 0. Keep root homepage URL clean (/ instead of /index.html) ---- */
 (function stripRootIndexHtml() {
@@ -15,6 +126,43 @@ var QUIZZY_THEME_KEY = 'studycafe-theme';
             window.history.replaceState(window.history.state, '', cleanUrl);
         }
     } catch (e) { /* ignore */ }
+})();
+
+/* ---- 0.5 Cold PWA launch: open where the user actually left off ---- */
+(function restoreLastRouteOnColdLaunch() {
+    var isColdLaunch = false;
+    try {
+        isColdLaunch = !sessionStorage.getItem(QUIZZY_SESSION_ALIVE_KEY);
+        sessionStorage.setItem(QUIZZY_SESSION_ALIVE_KEY, '1');
+    } catch (e) {}
+
+    if (!isColdLaunch) return;
+    try {
+        if (window.self !== window.top) return;
+    } catch (e) { return; }
+    if (!isQuizzyPwaMode()) return;
+
+    // Respect explicit deep links (share links, offline launches, history hashes, browse=1, etc.)
+    if (window.location.hash && window.location.hash !== '#') return;
+    if (window.location.search && window.location.search !== '?pwa=1') return;
+
+    var curRoute = _normalizeQuizzyRouteFromUrl(window.location.href);
+    // Only redirect when PWA starts at an entry point (root `/` or legacy `start_url` `question-cafe/`).
+    if (curRoute !== '' && curRoute !== 'question-cafe/') return;
+
+    try {
+        var raw = localStorage.getItem(QUIZZY_LAST_ROUTE_KEY);
+        if (!raw) return;
+        var saved = JSON.parse(raw);
+        if (!saved || typeof saved.route !== 'string' || !QUIZZY_RESTORABLE_ROUTES[saved.route]) return;
+        if (saved.ts && (Date.now() - saved.ts) > 30 * 86400000) return;
+        if (saved.route === curRoute) return;
+
+        var rootUrl = _getQuizzyBaseRootUrl();
+        if (!rootUrl) return;
+        var destUrl = new URL(saved.route || './', rootUrl.href).href;
+        window.location.replace(destUrl);
+    } catch (e) {}
 })();
 
 /* ---- 1. Apply saved theme immediately (runs during head parse) ---- */
@@ -151,9 +299,13 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     // Auto-inject Full View (fullscreen) button directly left of menu-close (✕)
+    // Only shown in regular browser tabs; hidden in installed PWA standalone mode.
     var menuHead = menu ? menu.querySelector('.menu-head') : null;
     var menuCloseBtn = menuHead ? menuHead.querySelector('.menu-close') : null;
-    if (menuHead && menuCloseBtn && !document.getElementById('menuFullscreenBtn')) {
+    var existingFsBtn = document.getElementById('menuFullscreenBtn');
+    if (isQuizzyPwaMode() && !_fvInFrame) {
+        if (existingFsBtn) existingFsBtn.remove();
+    } else if (menuHead && menuCloseBtn && !existingFsBtn) {
         var fsBtn = document.createElement('button');
         fsBtn.type = 'button';
         fsBtn.id = 'menuFullscreenBtn';
@@ -169,12 +321,45 @@ document.addEventListener('DOMContentLoaded', function () {
         updateFullscreenMenuBtn();
     }
 
+    // Auto-inject "Update to Latest" button into hamburger menu on every page
+    if (menu && !document.getElementById('menuUpdateLatest')) {
+        var updLink = document.createElement('a');
+        updLink.id = 'menuUpdateLatest';
+        updLink.href = '#';
+        updLink.innerHTML = '<span class="mi-ico">🔄</span> Update to Latest';
+        updLink.onclick = function (e) {
+            e.preventDefault();
+            forceQuizzyUpdateLatest(updLink);
+            return false;
+        };
+        var menuSections = menu.querySelectorAll('.menu-section');
+        var appearanceSec = null;
+        for (var j = 0; j < menuSections.length; j++) {
+            if (menuSections[j].textContent.trim() === 'Appearance') { appearanceSec = menuSections[j]; break; }
+        }
+        var menuFoot = menu.querySelector('.menu-foot');
+        if (appearanceSec && appearanceSec.parentNode) {
+            appearanceSec.parentNode.insertBefore(updLink, appearanceSec);
+        } else if (menuFoot && menuFoot.parentNode) {
+            menuFoot.parentNode.insertBefore(updLink, menuFoot);
+        } else {
+            menu.appendChild(updLink);
+        }
+    }
+
     initPersistentFullView();
+    saveQuizzyLastRoute();
     runQuizzyDataMigrations();
     initQuizzyServiceWorkerUpdates();
     handleUrlImportOnLoad();
     scheduleVaultBackgroundSync();
     scheduleQuizzyVisitPing();
+});
+
+window.addEventListener('pageshow', saveQuizzyLastRoute);
+window.addEventListener('pagehide', saveQuizzyLastRoute);
+document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') saveQuizzyLastRoute();
 });
 
 var _fvInFrame = (function () {
@@ -232,6 +417,7 @@ function openInFullscreenShell(url) {
     try {
         var target = new URL(url, window.location.href);
         if (target.origin !== window.location.origin) return false;
+        markLeavingActiveSession(target.href);
         closeMenu();
         var frame = document.getElementById('quizzyFvFrame');
         if (!frame) {
@@ -251,6 +437,7 @@ function openInFullscreenShell(url) {
 
 function quizzyNavigate(url) {
     if (!url) return;
+    markLeavingActiveSession(url);
     if (openInFullscreenShell(url)) return;
     window.location.href = url;
 }
@@ -282,22 +469,22 @@ window.exitQuizzyFullViewFromChild = function (childUrl) {
 };
 
 function initPersistentFullView() {
-    if (_fvInFrame) {
-        updateFullscreenMenuBtn();
-        return;
-    }
     document.addEventListener('click', function (e) {
-        if (!isQuizzyFullscreen()) return;
         var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
         if (!a) return;
         var href = a.getAttribute('href') || '';
         if (!href || href.charAt(0) === '#' || href.indexOf('javascript:') === 0 || a.hasAttribute('download') || a.target === '_blank') {
             return;
         }
-        if (openInFullscreenShell(a.href)) {
+        markLeavingActiveSession(a.href);
+        if (!_fvInFrame && isQuizzyFullscreen() && openInFullscreenShell(a.href)) {
             e.preventDefault();
         }
     }, true);
+
+    if (_fvInFrame) {
+        updateFullscreenMenuBtn();
+    }
 }
 
 function handleFullscreenChange() {
@@ -2259,6 +2446,157 @@ function triggerQuizzyAppUpdate() {
 window.triggerQuizzyAppUpdate = triggerQuizzyAppUpdate;
 window.dismissQuizzyUpdateBanner = dismissQuizzyUpdateBanner;
 
+function _waitForSwControllerChange(timeoutMs) {
+    return new Promise(function (resolve) {
+        if (!('serviceWorker' in navigator)) { resolve(false); return; }
+        var done = false;
+        var timer = setTimeout(function () {
+            if (!done) { done = true; resolve(false); }
+        }, timeoutMs || 2500);
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+            if (!done) {
+                done = true;
+                clearTimeout(timer);
+                resolve(true);
+            }
+        }, { once: true });
+    });
+}
+
+function _waitForInstallingSw(worker, timeoutMs) {
+    return new Promise(function (resolve) {
+        if (!worker || worker.state === 'installed' || worker.state === 'activated' || worker.state === 'redundant') {
+            resolve(worker ? worker.state : null);
+            return;
+        }
+        var done = false;
+        var timer = setTimeout(function () {
+            if (!done) { done = true; resolve(worker.state); }
+        }, timeoutMs || 8000);
+        worker.addEventListener('statechange', function onChange() {
+            if (worker.state === 'installed' || worker.state === 'activated' || worker.state === 'redundant') {
+                worker.removeEventListener('statechange', onChange);
+                if (!done) {
+                    done = true;
+                    clearTimeout(timer);
+                    resolve(worker.state);
+                }
+            }
+        });
+    });
+}
+
+function _sendSwMessageWithReply(worker, payload, timeoutMs) {
+    return new Promise(function (resolve) {
+        if (!worker) { resolve(null); return; }
+        try {
+            var ch = new MessageChannel();
+            var done = false;
+            var timer = setTimeout(function () {
+                if (!done) { done = true; resolve(null); }
+            }, timeoutMs || 15000);
+            ch.port1.onmessage = function (ev) {
+                if (!done) {
+                    done = true;
+                    clearTimeout(timer);
+                    resolve(ev.data || { ok: true });
+                }
+            };
+            worker.postMessage(payload, [ch.port2]);
+        } catch (e) {
+            resolve(null);
+        }
+    });
+}
+
+async function _fallbackRefreshShellCachesDirect() {
+    try {
+        await fetch(window.location.href, { cache: 'reload' });
+    } catch (e) {}
+    if (!('caches' in window)) return;
+    try {
+        var keys = await caches.keys();
+        var shellKeys = keys.filter(function (k) { return k.endsWith('-shell'); });
+        for (var i = 0; i < shellKeys.length; i++) {
+            var cache = await caches.open(shellKeys[i]);
+            var reqs = await cache.keys();
+            await Promise.allSettled(reqs.map(async function (req) {
+                try {
+                    var u = new URL(req.url);
+                    if (u.origin !== window.location.origin) return;
+                    var fresh = await fetch(new Request(req.url, { cache: 'reload' }));
+                    if (fresh && fresh.ok && !fresh.redirected) {
+                        await cache.put(req, fresh);
+                    }
+                } catch (err) {}
+            }));
+        }
+    } catch (e) {}
+}
+
+async function forceQuizzyUpdateLatest(linkEl) {
+    if (_quizzySwUpdating) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        alert('You are offline. Connect to the internet to update Quizzy to the latest version.');
+        return;
+    }
+
+    _quizzySwUpdating = true;
+    var el = linkEl || document.getElementById('menuUpdateLatest');
+    var originalHtml = el ? el.innerHTML : '';
+    if (el) {
+        el.style.pointerEvents = 'none';
+        el.innerHTML = '<span class="mi-ico">⏳</span> Updating to latest…';
+    }
+
+    try {
+        if ('serviceWorker' in navigator) {
+            var reg = await navigator.serviceWorker.getRegistration();
+            if (reg) {
+                try { await reg.update(); } catch (e) {}
+                if (reg.installing) {
+                    await _waitForInstallingSw(reg.installing, 8000);
+                }
+                if (reg.waiting) {
+                    var ctrlPromise = _waitForSwControllerChange(2500);
+                    try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
+                    await ctrlPromise;
+                }
+            }
+            var controller = navigator.serviceWorker.controller || (reg && reg.active) || null;
+            if (controller) {
+                var res = await _sendSwMessageWithReply(controller, { type: 'FORCE_REFRESH_SHELL' }, 15000);
+                if (!res || res.ok === false) {
+                    await _fallbackRefreshShellCachesDirect();
+                }
+            } else {
+                await _fallbackRefreshShellCachesDirect();
+            }
+        } else {
+            await _fallbackRefreshShellCachesDirect();
+        }
+
+        if (el) el.innerHTML = '<span class="mi-ico">✅</span> Updated! Reloading…';
+    } catch (e) {
+        await _fallbackRefreshShellCachesDirect();
+    }
+
+    try {
+        await fetch(window.location.href, { cache: 'reload' });
+    } catch (e) {}
+
+    setTimeout(function () {
+        try {
+            if (_fvInFrame && window.top) {
+                window.top.location.reload();
+                return;
+            }
+        } catch (e) {}
+        window.location.reload();
+    }, 250);
+}
+window.forceQuizzyUpdateLatest = forceQuizzyUpdateLatest;
+
 /**
  * Watches the Service Worker on every page and surfaces a non-destructive
  * update banner whenever a new version finishes installing in the background.
@@ -2266,19 +2604,29 @@ window.dismissQuizzyUpdateBanner = dismissQuizzyUpdateBanner;
 function initQuizzyServiceWorkerUpdates() {
     if (!('serviceWorker' in navigator)) return;
 
+    function trackInstallingWorker(worker) {
+        if (!worker) return;
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+            showQuizzyUpdateBanner(worker);
+            return;
+        }
+        worker.addEventListener('statechange', function () {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+                showQuizzyUpdateBanner(worker);
+            }
+        });
+    }
+
     function watchRegistration(reg) {
         if (!reg) return;
         if (reg.waiting && navigator.serviceWorker.controller) {
             showQuizzyUpdateBanner(reg.waiting);
         }
+        if (reg.installing) {
+            trackInstallingWorker(reg.installing);
+        }
         reg.addEventListener('updatefound', function () {
-            var newWorker = reg.installing;
-            if (!newWorker) return;
-            newWorker.addEventListener('statechange', function () {
-                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                    showQuizzyUpdateBanner(newWorker);
-                }
-            });
+            trackInstallingWorker(reg.installing);
         });
     }
 
@@ -2290,7 +2638,7 @@ function initQuizzyServiceWorkerUpdates() {
             _quizzyLastUpdateCheckAt = now;
             try { reg.update(); } catch (e) {}
         }
-        setTimeout(throttledCheck, 1500);
+        setTimeout(throttledCheck, 300);
         document.addEventListener('visibilitychange', function () {
             if (document.visibilityState === 'visible') throttledCheck();
         });
@@ -3309,13 +3657,7 @@ async function collectQuizzyDeviceMeta() {
         }
     } catch (e) {}
 
-    var pwa = 0;
-    try {
-        if ((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
-            (typeof navigator !== 'undefined' && navigator.standalone === true)) {
-            pwa = 1;
-        }
-    } catch (e) {}
+    var pwa = isQuizzyPwaMode() ? 1 : 0;
 
     var tz = '';
     try {
